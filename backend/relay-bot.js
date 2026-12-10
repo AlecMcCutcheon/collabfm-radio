@@ -11,6 +11,7 @@ import {
   AudioPlayerStatus,
   StreamType,
   VoiceConnectionStatus,
+  entersState,
 } from "@discordjs/voice";
 import net from "node:net";
 import fs from "node:fs";
@@ -939,10 +940,18 @@ async function updatePresenceFromBroadcastStatus() {
 // -----------------
 let pcmSocket = null;
 let pcmReconnectTimer = null;
+// Increments on every connect attempt. Sockets from an older generation must not
+// touch shared state (old "close" handlers used to null the new socket).
+let pcmSocketGeneration = 0;
 let pcmFramesDelivered = 0;
 let pcmFrameLogTs = 0;
 let lastPcmReceivedAt = 0;
 let currentLiveRailId = null;
+
+// Main server sends a keepalive packet every few seconds, so silence on the
+// socket means a dead link — not "no broadcast".
+const PCM_STALE_MS = 20_000;
+const silentPcmFrame = Buffer.alloc(PCM_FRAME_BYTES);
 
 const pcmRelayDecoder = new PcmRelayDecoder({
   onPcmFrame: (railId, frame) => queueTaggedPcmForVoice(railId, frame),
@@ -988,25 +997,22 @@ function frameMatchesGuildStation(railId, entry) {
   return false;
 }
 
-function dispatchTaggedPcmToVoiceConnections(railId, frame) {
-  pcmFramesDelivered++;
-  const now = Date.now();
-  if (now - pcmFrameLogTs > 15000) {
-    pcmFrameLogTs = now;
-    console.log(`🔊 Relay bot delivered ${pcmFramesDelivered} PCM frames (${PCM_FRAME_BYTES_LOCAL} bytes each)`);
-    pcmFramesDelivered = 0;
-  }
-
-  for (const entry of relayConnections.values()) {
+/** @param {Set<string>|null} servedGuilds guilds that received this frame */
+function dispatchTaggedPcmToVoiceConnections(railId, frame, servedGuilds = null) {
+  for (const [guildId, entry] of relayConnections) {
     if (!frameMatchesGuildStation(railId, entry)) continue;
     try {
       entry.onFrame(frame);
+      servedGuilds?.add(guildId);
+      pcmFramesDelivered++;
     } catch {}
   }
 }
 
 function pacedVoiceOutputTick() {
   const minFrames = discordRelayJoinBufferFrames();
+  /** @type {Set<string>} */
+  const servedGuilds = new Set();
 
   for (const [railId, state] of railPacedQueues) {
     if (!railHasSubscribers(railId)) {
@@ -1020,11 +1026,27 @@ function pacedVoiceOutputTick() {
       state.started = true;
     }
 
-    if (state.queue.length > 0) {
-      dispatchTaggedPcmToVoiceConnections(railId, state.queue.shift());
-    } else {
-      dispatchTaggedPcmToVoiceConnections(railId, Buffer.alloc(PCM_FRAME_BYTES_LOCAL));
-    }
+    const frame = state.queue.length > 0
+      ? state.queue.shift()
+      : silentPcmFrame;
+    dispatchTaggedPcmToVoiceConnections(railId, frame, servedGuilds);
+  }
+
+  // Any guild that got no frame this tick still gets silence. This keeps the Discord
+  // audio stream fed when the live rail disappears (DJ stop, relay reconnect), so the
+  // player does not go idle and stay silent until someone re-invites the bot.
+  for (const [guildId, entry] of relayConnections) {
+    if (servedGuilds.has(guildId)) continue;
+    try {
+      entry.onFrame(silentPcmFrame);
+    } catch {}
+  }
+
+  const now = Date.now();
+  if (pcmFramesDelivered > 0 && now - pcmFrameLogTs > 15000) {
+    pcmFrameLogTs = now;
+    console.log(`🔊 Relay bot delivered ${pcmFramesDelivered} PCM frames (${PCM_FRAME_BYTES_LOCAL} bytes each)`);
+    pcmFramesDelivered = 0;
   }
 
   for (const [railId, state] of railPacedQueues) {
@@ -1048,7 +1070,9 @@ function queueTaggedPcmForVoice(railId, frame) {
 function schedulePacedVoiceOutput() {
   if (pacedVoiceTimer) return;
   const now = Date.now();
-  if (!pacedVoiceNextAt) pacedVoiceNextAt = now;
+  // Re-anchor if the loop fell behind, otherwise the delay sticks at 0 and frames
+  // are pushed faster than realtime (buffer grows, playback drifts).
+  if (!pacedVoiceNextAt || pacedVoiceNextAt < now - 200) pacedVoiceNextAt = now;
   pacedVoiceNextAt += PCM_FRAME_MS;
   const delay = Math.max(0, Math.min(PCM_FRAME_MS * 2, pacedVoiceNextAt - Date.now()));
   pacedVoiceTimer = setTimeout(() => {
@@ -1070,27 +1094,47 @@ function resetPacedVoiceOutput() {
 
 function ingestPcmFromRelay(chunk) {
   if (!Buffer.isBuffer(chunk) || chunk.length === 0) return;
+  // Any byte proves the relay link is alive, even when no rail has audio.
+  lastPcmReceivedAt = Date.now();
   pcmRelayDecoder.ingest(chunk);
 }
 
+function schedulePcmRelayReconnect() {
+  if (pcmReconnectTimer) return;
+  pcmReconnectTimer = setTimeout(() => {
+    pcmReconnectTimer = null;
+    connectPcmRelay();
+  }, 3000);
+}
+
 function connectPcmRelay() {
-  if (pcmSocket) {
-    try { pcmSocket.destroy(); } catch {}
-    pcmSocket = null;
-  }
   if (pcmReconnectTimer) {
     clearTimeout(pcmReconnectTimer);
     pcmReconnectTimer = null;
   }
 
+  const prior = pcmSocket;
+  pcmSocket = null;
+  if (prior) {
+    try { prior.destroy(); } catch {}
+  }
+
+  const generation = ++pcmSocketGeneration;
+  const isCurrent = () => generation === pcmSocketGeneration;
+
   console.log(`🔗 Relay bot connecting to PCM relay at ${PCM_RELAY_HOST}:${PCM_RELAY_PORT} ...`);
-  const sock = net.createConnection({ host: PCM_RELAY_HOST, port: PCM_RELAY_PORT }, () => {
+  const sock = net.createConnection({ host: PCM_RELAY_HOST, port: PCM_RELAY_PORT });
+  pcmSocket = sock;
+
+  sock.on("connect", () => {
+    if (!isCurrent()) return;
     console.log("✅ Relay bot connected to PCM relay");
-    pcmSocket = sock;
+    lastPcmReceivedAt = Date.now();
     try { sock.setNoDelay(true); } catch {}
   });
 
   sock.on("data", (chunk) => {
+    if (!isCurrent()) return;
     try {
       ingestPcmFromRelay(chunk);
     } catch (err) {
@@ -1099,15 +1143,18 @@ function connectPcmRelay() {
   });
 
   sock.on("error", (err) => {
+    if (!isCurrent()) return;
     console.error("❌ Relay PCM socket error:", err.message);
   });
 
   sock.on("close", () => {
+    // A socket from an older attempt must not clear the live one or stack timers.
+    if (!isCurrent()) return;
     console.log("⚠️ Relay PCM socket closed, will retry in 3s...");
     pcmSocket = null;
     resetPacedVoiceOutput();
     currentLiveRailId = null;
-    pcmReconnectTimer = setTimeout(connectPcmRelay, 3000);
+    schedulePcmRelayReconnect();
   });
 }
 
@@ -1115,11 +1162,12 @@ connectPcmRelay();
 
 setInterval(() => {
   if (!relayConnections.size || !lastPcmReceivedAt) return;
-  if (Date.now() - lastPcmReceivedAt < 12_000) return;
+  if (!pcmSocket || pcmSocket.destroyed) return; // reconnect path owns this
+  if (Date.now() - lastPcmReceivedAt < PCM_STALE_MS) return;
   console.warn("⚠️ [relay-bot] PCM stream stale — reconnecting to main server");
   lastPcmReceivedAt = Date.now();
-  try { pcmSocket?.destroy(); } catch {}
-}, 15_000);
+  try { pcmSocket.destroy(); } catch {}
+}, 5000);
 
 // -----------------
 // AUDIO STREAMING
@@ -1269,6 +1317,67 @@ function botIsStreamingInGuild(guildId) {
   return !!relayConnections.get(guildId) && !!botVoiceChannel(guildId);
 }
 
+// One recovery at a time per guild, so a flapping connection cannot spawn joins.
+const voiceRecoveryInProgress = new Set(); // guildId
+
+async function recoverGuildVoiceConnection(guildId, connection) {
+  if (voiceRecoveryInProgress.has(guildId)) return;
+  voiceRecoveryInProgress.add(guildId);
+
+  try {
+    // Give @discordjs/voice a chance to resume on its own first.
+    try {
+      await Promise.race([
+        entersState(connection, VoiceConnectionStatus.Signalling, 5000),
+        entersState(connection, VoiceConnectionStatus.Connecting, 5000),
+      ]);
+      await entersState(connection, VoiceConnectionStatus.Ready, 15000);
+      console.log(`🔁 Relay bot voice connection recovered (guild ${guildId})`);
+      return;
+    } catch {}
+
+    const existing = relayConnections.get(guildId);
+    if (!existing || existing.connection !== connection) return;
+
+    const channel = botVoiceChannel(guildId);
+    if (!channel) {
+      removeRelayConnection(guildId, { reason: "voice connection lost" });
+      return;
+    }
+
+    console.log(`🔁 Relay bot rebuilding stream after voice connection loss (guild ${guildId})`);
+    await playRelayRadio(channel);
+  } catch (err) {
+    console.error(`❌ Relay voice recovery failed (guild ${guildId}):`, err?.message || err);
+  } finally {
+    voiceRecoveryInProgress.delete(guildId);
+  }
+}
+
+function reconcileVoiceConnections(reason = "reconcile") {
+  for (const [guildId, entry] of [...relayConnections.entries()]) {
+    if (voiceJoinInProgress.has(guildId) || voiceRecoveryInProgress.has(guildId)) continue;
+    if (Date.now() - (entry.connectedAt || 0) < 15000) continue;
+
+    const channel = botVoiceChannel(guildId);
+    if (!channel) {
+      removeRelayConnection(guildId, { reason });
+      continue;
+    }
+
+    const status = entry.connection?.state?.status;
+    if (status === VoiceConnectionStatus.Ready) continue;
+
+    if (status === VoiceConnectionStatus.Destroyed) {
+      console.log(`🔁 Relay bot rebuilding dropped voice connection (guild ${guildId})`);
+      void playRelayRadio(channel);
+      continue;
+    }
+
+    void recoverGuildVoiceConnection(guildId, entry.connection);
+  }
+}
+
 async function playRelayRadio(
   voiceChannel,
   { forceMainStation = false, textChannelId = null, newNoticeSession = false } = {},
@@ -1365,6 +1474,14 @@ async function playRelayRadio(
 
     connection.on("stateChange", (oldState, newState) => {
       console.log(`🔗 Relay connection state (guild ${guildId}): ${oldState.status} -> ${newState.status}`);
+
+      if (newState.status === VoiceConnectionStatus.Disconnected) {
+        // Voice socket dropped (Discord reset, network blip, long session). The player
+        // keeps "playing" into a dead connection, so the bot looks present but silent.
+        void recoverGuildVoiceConnection(guildId, connection);
+        return;
+      }
+
       if (newState.status !== VoiceConnectionStatus.Destroyed) return;
 
       if (intentionalVoiceLeaves.has(guildId)) {
@@ -1857,6 +1974,9 @@ client.once("clientReady", async () => {
     touchVoiceBotHeartbeat();
     persistVoiceBotConnections();
   }, 30000);
+  setInterval(() => {
+    reconcileVoiceConnections("voice connection watchdog");
+  }, 60000);
 });
 
 let loginAttempted = false;

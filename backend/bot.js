@@ -7703,6 +7703,14 @@ function startPcmRelayServer() {
 // Ensure PCM relay server starts once at bootstrap
 try { startPcmRelayServer(); } catch {}
 
+// Idle keepalive: relay-bot treats a silent relay socket as a dead link. Without this,
+// a quiet station makes the voice bot drop and re-open the socket every few seconds.
+const PCM_RELAY_KEEPALIVE_MS = 5000;
+setInterval(() => {
+  if (!pcmRelayClients.size) return;
+  forwardLiveRailToRelay(getLiveRailId());
+}, PCM_RELAY_KEEPALIVE_MS).unref?.();
+
 wirePcmRelayOutputs(
   (railId, frame) => forwardTaggedPcmToRelay(railId, frame),
   (liveRailId) => forwardLiveRailToRelay(liveRailId),
