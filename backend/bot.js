@@ -7911,7 +7911,12 @@ relayWSS.on("connection", (ws, req) => {
         ws._wsId = wsId;
         // Set quality before this rail's MP3 encoder is created, so no restart is needed.
         try {
-          if (ws._audioBitrateKbps) setRailBitrate(wsId, ws._audioBitrateKbps);
+          if (ws._audioBitrateKbps) {
+            setRailBitrate(wsId, ws._audioBitrateKbps);
+            console.log(`🎚️ Extension rail bitrate (wsId ${wsId}): ${ws._audioBitrateKbps} kbps — web MP3 encode`);
+          } else {
+            console.log(`🎚️ Extension rail bitrate (wsId ${wsId}): none sent — web MP3 uses the default`);
+          }
         } catch {}
         // Optional broadcast_name query parameter (or device label from WS token)
         let broadcastName = null;

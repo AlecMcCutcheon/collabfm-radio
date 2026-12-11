@@ -335,6 +335,8 @@ function createRailEncoder(railId) {
       "pipe:1",
     ]);
 
+    console.log(`🎚️ Rail MP3 encoder started (${railId}): ${bitrateKbps} kbps`);
+
     rail.proc.stdout.on("data", (chunk) => {
       try {
         publishMp3Chunk(chunk, railId);
