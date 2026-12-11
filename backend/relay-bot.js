@@ -185,6 +185,9 @@ const PCM_FRAME_BYTES_LOCAL = PCM_FRAME_BYTES;
 const VOICE_ENCODER_MIN_BPS = 64_000;
 const VOICE_ENCODER_MAX_BPS = 384_000;
 const OPUS_SET_BITRATE_CTL = 4002;
+// Opus may code a frame as mono when the stereo image looks narrow. Force two
+// channels so music keeps its stereo image on Discord.
+const OPUS_SET_FORCE_CHANNELS_CTL = 4022;
 
 function resolveVoiceEncoderBitrateBps(voiceChannel) {
   const raw = Number(voiceChannel?.bitrate);
@@ -241,13 +244,22 @@ function applyVoiceEncoderBitrate(resource, targetBps, guildId, voiceChannel) {
     } catch {}
   }
 
+  const channels = Number(prismEncoder._options?.channels) || 0;
+  let stereoForced = false;
+  if (channels === 2 && lib && typeof lib.applyEncoderCTL === "function") {
+    try {
+      lib.applyEncoderCTL(OPUS_SET_FORCE_CHANNELS_CTL, 2);
+      stereoForced = true;
+    } catch {}
+  }
+
   const libName = prismEncoder.constructor?.type || "unknown";
   const channelBps = Number(voiceChannel?.bitrate);
   const serverMaxBps = resolveServerMaxBitrateBps(voiceChannel);
   const channelLabel = Number.isFinite(channelBps) && channelBps > 0
     ? ` (channel ${Math.round(channelBps / 1000)} kbps, server max ${Math.round(serverMaxBps / 1000)} kbps)`
     : ` (channel cap unknown, server max ${Math.round(serverMaxBps / 1000)} kbps)`;
-  console.log(`🎚️ Relay encoder bitrate (guild ${guildId}): ${Math.round(targetBps / 1000)} kbps${channelLabel} via ${libName}`);
+  console.log(`🎚️ Relay encoder bitrate (guild ${guildId}): ${Math.round(targetBps / 1000)} kbps${channelLabel} via ${libName}${stereoForced ? ", stereo forced" : ""}`);
   if (Number.isFinite(channelBps) && channelBps > 0 && channelBps < serverMaxBps) {
     console.warn(`⚠️ Relay bot is capped by the voice channel setting (${Math.round(channelBps / 1000)} kbps), not by the server limit (${Math.round(serverMaxBps / 1000)} kbps). Raise it in Channel settings → Overview → Bitrate.`);
   }
@@ -1254,9 +1266,28 @@ setInterval(() => {
 // -----------------
 // AUDIO STREAMING
 // -----------------
-function createRelayFrameHandler(buffered) {
+/** Peak level and average left/right difference of one PCM frame. */
+function frameStereoStats(buf) {
+  let peak = 0;
+  let diff = 0;
+  let count = 0;
+  for (let i = 0; i + 3 < buf.length; i += 4) {
+    const l = buf.readInt16LE(i);
+    const r = buf.readInt16LE(i + 2);
+    const absL = Math.abs(l);
+    const absR = Math.abs(r);
+    if (absL > peak) peak = absL;
+    if (absR > peak) peak = absR;
+    diff += Math.abs(l - r);
+    count++;
+  }
+  return { peak, diff: count ? diff / count : 0 };
+}
+
+function createRelayFrameHandler(buffered, guildId) {
   const startupFrames = discordRelayJoinBufferFrames();
   let started = false;
+  let channelCheckDone = false;
   const startupQueue = [];
   const pendingWrites = [];
 
@@ -1279,6 +1310,14 @@ function createRelayFrameHandler(buffered) {
   const handler = (frame) => {
     try {
       const buf = Buffer.from(frame);
+      if (!channelCheckDone) {
+        const stats = frameStereoStats(buf);
+        if (stats.peak > 200) {
+          channelCheckDone = true;
+          const stereo = stats.diff > 8;
+          console.log(`🎚️ Relay input (guild ${guildId}): ${stereo ? "stereo" : "mono"} (L/R difference ${Math.round(stats.diff)})`);
+        }
+      }
       if (!started) {
         startupQueue.push(buf);
         if (startupQueue.length >= startupFrames) {
@@ -1502,7 +1541,7 @@ async function playRelayRadio(
 
     const joinBufferFrames = discordRelayJoinBufferFrames();
     const buffered = new PassThrough({ highWaterMark: PCM_FRAME_BYTES * (joinBufferFrames + 100) });
-    const onFrame = createRelayFrameHandler(buffered);
+    const onFrame = createRelayFrameHandler(buffered, guildId);
 
     const player = createAudioPlayer({
       behaviors: {

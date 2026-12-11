@@ -44,7 +44,8 @@ let derived = computeDerivedConfig();
 
 const rails = new Map();
 let pacerTimer = null;
-let pacerNextAt = 0;
+let pacerStartTs = 0;
+let pacerTicks = 0;
 
 function workerDebugLog(event, data = {}) {
   try {
@@ -179,14 +180,24 @@ function pacerTick(rail) {
   }
 }
 
+// Anchor every tick to the wall clock. Adding 20 ms to a running counter let the
+// pacer run a little fast, so the buffer drained and eventually underran.
 function schedulePacerTick() {
   if (pacerTimer) return;
   const now = Date.now();
-  if (!pacerNextAt) pacerNextAt = now;
-  pacerNextAt += PCM_FRAME_MS;
-  const delay = Math.max(0, Math.min(PCM_FRAME_MS * 2, pacerNextAt - Date.now()));
+  if (!pacerStartTs) {
+    pacerStartTs = now;
+    pacerTicks = 0;
+  }
+  const target = pacerStartTs + (pacerTicks + 1) * PCM_FRAME_MS;
+  const delay = Math.max(0, Math.min(PCM_FRAME_MS * 2, target - now));
   pacerTimer = setTimeout(() => {
     pacerTimer = null;
+    pacerTicks++;
+    // If the event loop stalled, move the anchor instead of bursting frames.
+    if (Date.now() - (pacerStartTs + pacerTicks * PCM_FRAME_MS) > PCM_FRAME_MS * 2) {
+      pacerStartTs = Date.now() - pacerTicks * PCM_FRAME_MS;
+    }
     for (const rail of rails.values()) {
       pacerTick(rail);
     }
@@ -196,7 +207,8 @@ function schedulePacerTick() {
 
 function startGlobalPacer() {
   if (pacerTimer) return;
-  pacerNextAt = 0;
+  pacerStartTs = 0;
+  pacerTicks = 0;
   schedulePacerTick();
   workerDebugLog("pacer_started", { railCount: rails.size });
 }
@@ -206,7 +218,8 @@ function stopGlobalPacer() {
     clearTimeout(pacerTimer);
     pacerTimer = null;
   }
-  pacerNextAt = 0;
+  pacerStartTs = 0;
+  pacerTicks = 0;
   for (const railId of [...rails.keys()]) {
     removeRail(railId);
   }
