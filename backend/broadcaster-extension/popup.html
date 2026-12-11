@@ -501,14 +501,25 @@
     .signin-block .section-title { margin-top: 12px; }
     .quality-row select {
       width: 100%;
-      padding: 10px;
+      padding: 10px 36px 10px 10px;
       box-sizing: border-box;
-      background: #1f2937;
+      background-color: #1f2937;
+      background-image: url("data:image/svg+xml;charset=UTF-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8' fill='none' stroke='%239ca3af' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1 1.5 6 6.5 11 1.5'/%3E%3C/svg%3E");
+      background-repeat: no-repeat;
+      background-position: right 12px center;
+      background-size: 12px 8px;
       color: #f3f4f6;
       border: 1px solid #4b5563;
       border-radius: 8px;
       font-size: 14px;
       font-family: inherit;
+      appearance: none;
+      -webkit-appearance: none;
+      cursor: pointer;
+    }
+    .quality-row select option {
+      background: #1f2937;
+      color: #f3f4f6;
     }
     .quality-row select:focus {
       outline: none;
@@ -618,14 +629,13 @@
       <div class="section-title">Audio quality</div>
       <div class="quality-row">
         <select id="audioQuality" aria-label="Audio quality">
-          <option value="64">Low — 64 kbps</option>
-          <option value="96">Medium — 96 kbps</option>
-          <option value="128">Standard — 128 kbps</option>
-          <option value="192">High — 192 kbps</option>
-          <option value="256">Max — 256 kbps</option>
+          <option value="96">Medium — 96 kbps — tier 0</option>
+          <option value="128">Standard — 128 kbps — tier 1</option>
+          <option value="192">High — 192 kbps — tier 2</option>
+          <option value="256">Max — 256 kbps — tier 2</option>
         </select>
       </div>
-      <p class="quality-hint">Used from the next start. Higher settings improve the site stream. Discord voice has its own bitrate limit, so it may not change there.</p>
+      <p class="quality-hint">Used from the next start. Higher settings improve the site stream. The tier is the Discord boost level that can carry that bitrate: tier 0 (no boost) 96, tier 1 128, tier 2 256, tier 3 384. Discord voice also needs the voice channel bitrate set to it.</p>
     </div>
 
     <div class="card" style="padding: 16px;">

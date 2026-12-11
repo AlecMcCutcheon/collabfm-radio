@@ -26,7 +26,8 @@ const STREAM_VOLUME = 1;
 const GUEST_FORM_DRAFT_KEY = "guestFormDraft";
 const AUDIO_BITRATE_STORAGE_KEY = "audioBitrateKbps";
 const DEFAULT_AUDIO_BITRATE_KBPS = 128;
-const AUDIO_BITRATE_CHOICES = [64, 96, 128, 192, 256];
+// 96 is the lowest Discord voice cap (tier 0), so lower settings cannot help any stream.
+const AUDIO_BITRATE_CHOICES = [96, 128, 192, 256];
 
 function selectedAudioBitrateKbps() {
   const el = document.getElementById("audioQuality");
