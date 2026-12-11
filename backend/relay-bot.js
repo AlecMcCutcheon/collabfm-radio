@@ -193,6 +193,18 @@ function resolveVoiceEncoderBitrateBps(voiceChannel) {
 }
 
 /**
+ * Highest bitrate this server allows: set by its boost tier (0/96, 1/128, 2/256, 3/384 kbps).
+ * The goal is a ceiling, not the channel's own setting — the channel can be lower.
+ */
+function resolveServerMaxBitrateBps(voiceChannel) {
+  const direct = Number(voiceChannel?.guild?.maximumBitrate);
+  if (Number.isFinite(direct) && direct > 0) return direct;
+  const tier = Number(voiceChannel?.guild?.premiumTier);
+  const byTier = { 0: 96_000, 1: 128_000, 2: 256_000, 3: 384_000 };
+  return byTier[Number.isFinite(tier) ? tier : 0] || 96_000;
+}
+
+/**
  * Set the Opus encoder bitrate on the resource's encoder.
  * prism-media's setBitrate stops at 128 kbps, so call the Opus library directly to reach
  * boosted-server rates (128/256/384 kbps).
@@ -231,10 +243,14 @@ function applyVoiceEncoderBitrate(resource, targetBps, guildId, voiceChannel) {
 
   const libName = prismEncoder.constructor?.type || "unknown";
   const channelBps = Number(voiceChannel?.bitrate);
+  const serverMaxBps = resolveServerMaxBitrateBps(voiceChannel);
   const channelLabel = Number.isFinite(channelBps) && channelBps > 0
-    ? ` (channel cap ${Math.round(channelBps / 1000)} kbps)`
-    : " (channel cap unknown)";
+    ? ` (channel ${Math.round(channelBps / 1000)} kbps, server max ${Math.round(serverMaxBps / 1000)} kbps)`
+    : ` (channel cap unknown, server max ${Math.round(serverMaxBps / 1000)} kbps)`;
   console.log(`🎚️ Relay encoder bitrate (guild ${guildId}): ${Math.round(targetBps / 1000)} kbps${channelLabel} via ${libName}`);
+  if (Number.isFinite(channelBps) && channelBps > 0 && channelBps < serverMaxBps) {
+    console.warn(`⚠️ Relay bot is capped by the voice channel setting (${Math.round(channelBps / 1000)} kbps), not by the server limit (${Math.round(serverMaxBps / 1000)} kbps). Raise it in Channel settings → Overview → Bitrate.`);
+  }
   if (!applied) {
     console.warn(`⚠️ Relay bot failed to set Opus bitrate (guild ${guildId}) — encoder keeps its default`);
   }
