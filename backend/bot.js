@@ -7349,8 +7349,11 @@ function initializeAudioWorker() {
         workerId: 'audio-main',
         PCM_MAX_BUFFER_MS: liveAudioSettings.pcmMaxBufferMs,
         PCM_MIN_BUFFER_MS: liveAudioSettings.pcmMinBufferMs,
-        PCM_INITIAL_BUFFER_MS: 0,
+        // Start with a real cushion (about two 250 ms capture chunks) so the first
+        // jitter does not reach the listener as a gap.
+        PCM_INITIAL_BUFFER_MS: 400,
         PCM_UNDERRUN_HOLD_MS: 0,
+        PCM_REBUFFER_MS: 200,
       }
     });
     
@@ -7379,6 +7382,13 @@ function initializeAudioWorker() {
             const buf = Buffer.isBuffer(message.data) ? message.data : Buffer.from(message.data);
             publishPcmFrame(buf, message.railId);
           } catch {}
+          break;
+        }
+        case 'pcm_stats': {
+          // Always on: shows whether the PCM cushion holds, so a stutter can be traced.
+          const bufferMs = Math.round(Number(message.bufferMs) || 0);
+          const underruns = Math.round(Number(message.underruns) || 0);
+          console.log(`🎚️ Rail buffer (${message.railId}): ${bufferMs} ms, ${underruns} underrun(s) in the last 15s`);
           break;
         }
         case 'worker_log': {
@@ -8189,9 +8199,13 @@ relayWSS.on("connection", (ws, req) => {
         st.isWebM = isWebM;
         // RESEARCH-BASED: Spawn per-WS decoder with improved buffering settings
         try {
+          // No -re and no -async here. -re paces the decoder to real time, so its output
+          // arrives in step with the pacer and the PCM buffer stays near empty — every
+          // small network or browser jitter then becomes an audible gap. Decode as fast
+          // as the data arrives and let the audio worker's pacer and buffer smooth it.
           const args = isWebM
-            ? ["-re", "-f", "webm", "-i", "pipe:0", "-bufsize", "64k", "-rtbufsize", "32k", "-async", "1", "-f", "s16le", "-ar", "48000", "-ac", "2", "pipe:1"]
-            : ["-re", "-f", "s16le", "-ar", "48000", "-ac", "2", "-i", "pipe:0", "-bufsize", "64k", "-async", "1", "-f", "s16le", "-ar", "48000", "-ac", "2", "pipe:1"];
+            ? ["-f", "webm", "-i", "pipe:0", "-bufsize", "64k", "-rtbufsize", "32k", "-f", "s16le", "-ar", "48000", "-ac", "2", "pipe:1"]
+            : ["-f", "s16le", "-ar", "48000", "-ac", "2", "-i", "pipe:0", "-bufsize", "64k", "-f", "s16le", "-ar", "48000", "-ac", "2", "pipe:1"];
         st.proc = spawn("/usr/bin/ffmpeg", args);
           st.stdin = st.proc.stdin;
           st.stdout = st.proc.stdout;

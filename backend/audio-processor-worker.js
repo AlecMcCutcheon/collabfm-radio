@@ -20,6 +20,7 @@ let runtimeConfig = {
   pcmMinBufferMs: Number(workerData.PCM_MIN_BUFFER_MS || 1500),
   pcmInitialBufferMs: Number(workerData.PCM_INITIAL_BUFFER_MS ?? 0),
   pcmUnderrunHoldMs: Number(workerData.PCM_UNDERRUN_HOLD_MS || 120),
+  pcmRebufferMs: Number(workerData.PCM_REBUFFER_MS || 200),
 };
 
 function computeDerivedConfig() {
@@ -27,6 +28,7 @@ function computeDerivedConfig() {
   const minBufferMs = runtimeConfig.pcmMinBufferMs;
   const initialBufferMs = runtimeConfig.pcmInitialBufferMs;
   const underrunHoldMs = runtimeConfig.pcmUnderrunHoldMs;
+  const rebufferMs = runtimeConfig.pcmRebufferMs;
   return {
     MAX_BUFFER_BYTES: PCM_FRAME_BYTES * Math.max(1, Math.floor(maxBufferMs / 20)),
     MIN_ADAPTIVE_BUFFER: PCM_FRAME_BYTES * Math.max(1, Math.floor(minBufferMs / 20)),
@@ -34,6 +36,7 @@ function computeDerivedConfig() {
     INITIAL_BUFFER_REQUIREMENT:
       initialBufferMs <= 0 ? 0 : PCM_FRAME_BYTES * Math.max(1, Math.floor(initialBufferMs / 20)),
     UNDERRUN_HOLD_FRAMES: Math.max(0, Math.floor(underrunHoldMs / 20)),
+    REBUFFER_BYTES: PCM_FRAME_BYTES * Math.max(1, Math.floor(rebufferMs / 20)),
   };
 }
 
@@ -76,6 +79,10 @@ function createRail(railId) {
     lastRealFrame: null,
     lastRealAudioTs: 0,
     underrunHoldRemaining: 0,
+    started: false,
+    rebuffering: false,
+    underrunCount: 0,
+    lastStatsTs: 0,
     lastPcmDebugTime: 0,
   };
 }
@@ -109,9 +116,24 @@ function pacerTick(rail) {
   try {
     const bufferLevel = rail.pcmWriteRemainder.length;
 
-    if (derived.INITIAL_BUFFER_REQUIREMENT > 0 && bufferLevel < derived.INITIAL_BUFFER_REQUIREMENT) {
-      emitPcmFrame(rail, Buffer.alloc(PCM_FRAME_BYTES));
-      return;
+    // The start cushion applies once. Checking it on every tick made the pacer emit
+    // silence whenever the buffer dipped below it, which is heard as a stutter.
+    if (!rail.started) {
+      if (derived.INITIAL_BUFFER_REQUIREMENT > 0 && bufferLevel < derived.INITIAL_BUFFER_REQUIREMENT) {
+        emitPcmFrame(rail, Buffer.alloc(PCM_FRAME_BYTES));
+        return;
+      }
+      rail.started = true;
+    }
+
+    // After a gap, wait for a small cushion again. Without this, one late chunk turns
+    // into a run of silence frames and the listener hears a stutter.
+    if (rail.rebuffering) {
+      if (bufferLevel < derived.REBUFFER_BYTES) {
+        emitPcmFrame(rail, Buffer.alloc(PCM_FRAME_BYTES));
+        return;
+      }
+      rail.rebuffering = false;
     }
 
     let frame;
@@ -133,9 +155,25 @@ function pacerTick(rail) {
     } else {
       frame = Buffer.alloc(PCM_FRAME_BYTES);
       rail.underrunHoldRemaining = 0;
+      rail.rebuffering = true;
+      rail.underrunCount++;
     }
 
     emitPcmFrame(rail, frame);
+
+    const statsNow = Date.now();
+    if (statsNow - rail.lastStatsTs > 15000) {
+      rail.lastStatsTs = statsNow;
+      try {
+        parentPort.postMessage({
+          type: "pcm_stats",
+          railId: rail.railId,
+          bufferMs: Math.round(bufferLevel / 192),
+          underruns: rail.underrunCount,
+        });
+      } catch {}
+      rail.underrunCount = 0;
+    }
   } catch (error) {
     workerDebugLog("pacer_error", { railId: rail.railId, error: error.message });
   }
