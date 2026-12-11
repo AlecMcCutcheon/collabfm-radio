@@ -24,6 +24,33 @@ import {
 
 const STREAM_VOLUME = 1;
 const GUEST_FORM_DRAFT_KEY = "guestFormDraft";
+const AUDIO_BITRATE_STORAGE_KEY = "audioBitrateKbps";
+const DEFAULT_AUDIO_BITRATE_KBPS = 128;
+const AUDIO_BITRATE_CHOICES = [64, 96, 128, 192, 256];
+
+function selectedAudioBitrateKbps() {
+  const el = document.getElementById("audioQuality");
+  const kbps = Math.round(Number(el?.value));
+  return AUDIO_BITRATE_CHOICES.includes(kbps) ? kbps : DEFAULT_AUDIO_BITRATE_KBPS;
+}
+
+async function loadAudioQualityFromStorage() {
+  const el = document.getElementById("audioQuality");
+  if (!el) return;
+  let kbps = DEFAULT_AUDIO_BITRATE_KBPS;
+  try {
+    const stored = await chrome.storage.local.get([AUDIO_BITRATE_STORAGE_KEY]);
+    const saved = Math.round(Number(stored[AUDIO_BITRATE_STORAGE_KEY]));
+    if (AUDIO_BITRATE_CHOICES.includes(saved)) kbps = saved;
+  } catch {}
+  el.value = String(kbps);
+}
+
+async function saveAudioQuality(kbps) {
+  try {
+    await chrome.storage.local.set({ [AUDIO_BITRATE_STORAGE_KEY]: kbps });
+  } catch {}
+}
 
 const STATUS_ICON = {
   info: "fa-solid fa-circle-info",
@@ -336,6 +363,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   await migrateLegacyStorageIfNeeded();
   initProfileMenuUi();
   await loadConnectionFromStorage();
+  await loadAudioQualityFromStorage();
   await renderProfileMenu();
 
   try {
@@ -1244,6 +1272,7 @@ async function startBroadcast() {
       deviceToken: guestAuth ? null : paired?.deviceToken || null,
       guestAuth: guestAuth || null,
       volume: STREAM_VOLUME,
+      bitrate: selectedAudioBitrateKbps(),
     });
 
     if (response?.success) {
@@ -1370,6 +1399,11 @@ function scheduleGuestDraftSave() {
 document.getElementById("radioHost")?.addEventListener("change", async () => {
   await refreshAuthState();
   await refreshTabs();
+});
+
+document.getElementById("audioQuality")?.addEventListener("change", (event) => {
+  const kbps = Math.round(Number(event.target?.value));
+  if (AUDIO_BITRATE_CHOICES.includes(kbps)) void saveAudioQuality(kbps);
 });
 
 function updateStatus(_text, type = "info") {

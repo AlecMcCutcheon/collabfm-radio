@@ -15,6 +15,36 @@ const MP3_FIRST_BYTE_TIMEOUT_BROADCAST_MS = 20_000;
 
 const subscribers = new Map();
 const railEncoders = new Map();
+/** Desired MP3 bitrate (kbps) per rail — from the broadcaster's audio quality choice. */
+const railBitrateKbps = new Map();
+const DEFAULT_MP3_BITRATE_KBPS = 128;
+const MIN_MP3_BITRATE_KBPS = 32;
+const MAX_MP3_BITRATE_KBPS = 320;
+
+function clampBitrateKbps(value) {
+  const kbps = Math.round(Number(value));
+  if (!Number.isFinite(kbps)) return DEFAULT_MP3_BITRATE_KBPS;
+  return Math.min(MAX_MP3_BITRATE_KBPS, Math.max(MIN_MP3_BITRATE_KBPS, kbps));
+}
+
+function resolveRailBitrateKbps(railId) {
+  return railBitrateKbps.get(railId) || DEFAULT_MP3_BITRATE_KBPS;
+}
+
+/** Set one rail's MP3 bitrate. Restarts that rail's encoder when the value changes. */
+export function setRailBitrate(railId, kbps) {
+  if (!railId) return false;
+  const next = clampBitrateKbps(kbps);
+  if (railBitrateKbps.has(railId) && railBitrateKbps.get(railId) === next) return false;
+  railBitrateKbps.set(railId, next);
+  const rail = railEncoders.get(railId);
+  if (rail) restartRailEncoder(railId);
+  return true;
+}
+
+export function getRailBitrate(railId) {
+  return railId ? resolveRailBitrateKbps(railId) : DEFAULT_MP3_BITRATE_KBPS;
+}
 
 let outboundBuffer = Buffer.alloc(0);
 let outboundFlushTimer = null;
@@ -272,8 +302,10 @@ function restartRailEncoder(railId) {
 }
 
 function createRailEncoder(railId) {
+  const bitrateKbps = resolveRailBitrateKbps(railId);
   const rail = {
     railId,
+    bitrateKbps,
     proc: null,
     backpressure: false,
     lastWriteTs: 0,
@@ -292,7 +324,7 @@ function createRailEncoder(railId) {
       "-async", "1",
       "-max_interleave_delta", "0",
       "-c:a", "libmp3lame",
-      "-b:a", "128k",
+      "-b:a", `${bitrateKbps}k`,
       "-af", "aresample=async=1",
       "-metadata", "StreamTitle=Music playing",
       "-metadata", "title=Music playing",
@@ -365,6 +397,7 @@ export function ensureRailEncoder(railId) {
 }
 
 export function removeRailEncoder(railId) {
+  railBitrateKbps.delete(railId);
   const rail = railEncoders.get(railId);
   if (!rail) return;
   stopRailEncoder(rail);

@@ -60,6 +60,7 @@ import {
   getLiveRailId,
   stopLiveMp3Publisher,
   setMp3BroadcastSessionActive,
+  setRailBitrate,
 } from "./src/radio/streamHub.js";
 import {
   encodePcmRelayFrame,
@@ -7849,6 +7850,15 @@ relayWSS.on("connection", (ws, req) => {
         ws._broadcastName = bcastName.slice(0, 64);
       }
     }
+
+    // Optional audio quality (kbps) from the broadcaster extension — drives this rail's MP3 encode.
+    const bitrateParam = url.searchParams.get('bitrate');
+    if (bitrateParam) {
+      const kbps = Math.round(Number(bitrateParam));
+      if (Number.isFinite(kbps) && kbps >= 32 && kbps <= 320) {
+        ws._audioBitrateKbps = kbps;
+      }
+    }
   } catch (e) { 
     // Ignore parsing errors
   }
@@ -7894,6 +7904,10 @@ relayWSS.on("connection", (ws, req) => {
         }
         const wsId = valid.jti || crypto.randomBytes(8).toString('hex');
         ws._wsId = wsId;
+        // Set quality before this rail's MP3 encoder is created, so no restart is needed.
+        try {
+          if (ws._audioBitrateKbps) setRailBitrate(wsId, ws._audioBitrateKbps);
+        } catch {}
         // Optional broadcast_name query parameter (or device label from WS token)
         let broadcastName = null;
         try {

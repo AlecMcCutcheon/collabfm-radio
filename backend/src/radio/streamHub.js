@@ -27,6 +27,8 @@ export {
   restartLiveMp3Publisher,
   stopLiveMp3Publisher,
   setMp3BroadcastSessionActive,
+  setRailBitrate,
+  getRailBitrate,
   writeLiveMp3Pcm,
   getActiveListenerCount,
   subscribeToStream,

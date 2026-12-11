@@ -499,6 +499,23 @@
     .signin-block { margin-top: 14px; }
     .signin-block .auth-status { margin-bottom: 12px; }
     .signin-block .section-title { margin-top: 12px; }
+    .quality-row select {
+      width: 100%;
+      padding: 10px;
+      box-sizing: border-box;
+      background: #1f2937;
+      color: #f3f4f6;
+      border: 1px solid #4b5563;
+      border-radius: 8px;
+      font-size: 14px;
+      font-family: inherit;
+    }
+    .quality-row select:focus {
+      outline: none;
+      border-color: #87CEFA;
+      box-shadow: 0 0 0 2px rgba(135, 206, 250, 0.25);
+    }
+    .quality-hint { font-size: 11px; color: #9ca3af; line-height: 1.4; margin: 8px 0 0; }
   </style>
 </head>
 <body>
@@ -595,6 +612,20 @@
           Click "Refresh Tab List" to see available tabs
         </div>
       </div>
+    </div>
+
+    <div class="card">
+      <div class="section-title">Audio quality</div>
+      <div class="quality-row">
+        <select id="audioQuality" aria-label="Audio quality">
+          <option value="64">Low — 64 kbps</option>
+          <option value="96">Medium — 96 kbps</option>
+          <option value="128">Standard — 128 kbps</option>
+          <option value="192">High — 192 kbps</option>
+          <option value="256">Max — 256 kbps</option>
+        </select>
+      </div>
+      <p class="quality-hint">Used from the next start. Higher settings improve the site stream. Discord voice has its own bitrate limit, so it may not change there.</p>
     </div>
 
     <div class="card" style="padding: 16px;">

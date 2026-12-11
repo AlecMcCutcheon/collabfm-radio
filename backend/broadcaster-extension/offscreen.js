@@ -24,6 +24,7 @@ let currentAudioSource = null; // Track current audio source for proper cleanup
 let broadcastStatus = 'disconnected';
 let contentPolicyMuted = false;
 let currentStreamVolume = 1;
+let currentBitrateKbps = 128; // Opus capture bitrate chosen in the popup
 let isOperating = false; // Prevent overlapping operations
 let isCleaningUp = false; // Prevent overlapping cleanups
 
@@ -941,7 +942,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           message.volume,
           message.apiOrigin,
           message.deviceToken,
-          message.guestAuth
+          message.guestAuth,
+          message.bitrate
         );
         sendResponse(result);
       } 
@@ -969,7 +971,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   return true;
 });
 
-async function startBroadcast(tabId, streamId, relayUrl, volume, apiOriginOpt, deviceTokenOpt, guestAuthOpt) {
+async function startBroadcast(tabId, streamId, relayUrl, volume, apiOriginOpt, deviceTokenOpt, guestAuthOpt, bitrateKbpsOpt) {
   // Prevent overlapping operations
   if (isOperating) {
     console.log('Operation already in progress, waiting...');
@@ -997,6 +999,10 @@ async function startBroadcast(tabId, streamId, relayUrl, volume, apiOriginOpt, d
     console.log('Starting fresh broadcast with streamId:', streamId, 'relayUrl:', relayUrl);
     
     currentRelayUrl = relayUrl;
+    const requestedKbps = Math.round(Number(bitrateKbpsOpt));
+    currentBitrateKbps = Number.isFinite(requestedKbps) && requestedKbps > 0
+      ? Math.min(320, Math.max(32, requestedKbps))
+      : 128;
     currentApiOrigin = apiOriginOpt || null;
     currentDeviceToken = deviceTokenOpt || null;
     currentGuestAuth = guestAuthOpt || null;
@@ -1135,6 +1141,7 @@ async function startBroadcast(tabId, streamId, relayUrl, volume, apiOriginOpt, d
       try {
         const u = new URL(relayUrl);
         u.searchParams.set('token', token);
+        u.searchParams.set('bitrate', String(currentBitrateKbps));
         if (deviceLabel) {
           const encodedName = btoa(encodeURIComponent(deviceLabel));
           u.searchParams.set('broadcast_name', encodedName);
@@ -1213,10 +1220,11 @@ async function startBroadcast(tabId, streamId, relayUrl, volume, apiOriginOpt, d
 
         // Start recording and streaming
         const mimeType = "audio/webm;codecs=opus";
-        recorder = new MediaRecorder(destination.stream, { 
-          mimeType, 
-          audioBitsPerSecond: 128000 
+        recorder = new MediaRecorder(destination.stream, {
+          mimeType,
+          audioBitsPerSecond: currentBitrateKbps * 1000,
         });
+        extensionLog("offscreen", "Recorder bitrate set", { kbps: currentBitrateKbps });
 
         recorder.ondataavailable = (event) => {
           if (

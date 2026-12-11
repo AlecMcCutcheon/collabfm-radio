@@ -318,6 +318,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           deviceToken: message.deviceToken,
           guestAuth: message.guestAuth || null,
           volume: message.volume,
+          bitrate: message.bitrate,
         });
 
         sendResponse(response || { success: true });
