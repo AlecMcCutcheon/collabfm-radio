@@ -1038,6 +1038,7 @@ let pcmReconnectTimer = null;
 // touch shared state (old "close" handlers used to null the new socket).
 let pcmSocketGeneration = 0;
 let pcmFramesDelivered = 0;
+let pcmSilenceFills = 0;
 let pcmFrameLogTs = 0;
 let lastPcmReceivedAt = 0;
 let currentLiveRailId = null;
@@ -1120,9 +1121,9 @@ function pacedVoiceOutputTick() {
       state.started = true;
     }
 
-    const frame = state.queue.length > 0
-      ? state.queue.shift()
-      : silentPcmFrame;
+    const hasFrame = state.queue.length > 0;
+    const frame = hasFrame ? state.queue.shift() : silentPcmFrame;
+    if (!hasFrame) pcmSilenceFills++;
     dispatchTaggedPcmToVoiceConnections(railId, frame, servedGuilds);
   }
 
@@ -1131,6 +1132,7 @@ function pacedVoiceOutputTick() {
   // player does not go idle and stay silent until someone re-invites the bot.
   for (const [guildId, entry] of relayConnections) {
     if (servedGuilds.has(guildId)) continue;
+    pcmSilenceFills++;
     try {
       entry.onFrame(silentPcmFrame);
     } catch {}
@@ -1139,8 +1141,9 @@ function pacedVoiceOutputTick() {
   const now = Date.now();
   if (pcmFramesDelivered > 0 && now - pcmFrameLogTs > 15000) {
     pcmFrameLogTs = now;
-    console.log(`🔊 Relay bot delivered ${pcmFramesDelivered} PCM frames (${PCM_FRAME_BYTES_LOCAL} bytes each)`);
+    console.log(`🔊 Relay bot delivered ${pcmFramesDelivered} PCM frames (${PCM_FRAME_BYTES_LOCAL} bytes each), ${pcmSilenceFills} silence fill(s)`);
     pcmFramesDelivered = 0;
+    pcmSilenceFills = 0;
   }
 
   for (const [railId, state] of railPacedQueues) {

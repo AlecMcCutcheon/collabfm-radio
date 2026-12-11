@@ -364,6 +364,8 @@ function createRailEncoder(railId) {
     });
 
     rail.lastWriteTs = Date.now();
+    rail.silenceWrites = 0;
+    rail.lastSilenceLogTs = Date.now();
     rail.keepalive = setInterval(() => {
       try {
         if (!rail.proc || rail.proc.killed) return;
@@ -372,10 +374,18 @@ function createRailEncoder(railId) {
           if (!rail.backpressure && rail.proc.stdin?.writable) {
             const ok = rail.proc.stdin.write(silence);
             if (!ok) rail.backpressure = true;
-            else rail.lastWriteTs = Date.now();
+            else {
+              rail.lastWriteTs = Date.now();
+              rail.silenceWrites++;
+            }
           } else if (rail.backpressure) {
             pushRailPcmPending(rail, silence);
           }
+        }
+        if (Date.now() - rail.lastSilenceLogTs > 15000) {
+          console.log(`🎚️ MP3 rail (${railId}): ${rail.silenceWrites} silence fill(s) in the last 15s`);
+          rail.silenceWrites = 0;
+          rail.lastSilenceLogTs = Date.now();
         }
       } catch {}
     }, 200);
