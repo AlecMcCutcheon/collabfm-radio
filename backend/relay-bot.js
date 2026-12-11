@@ -2074,6 +2074,77 @@ client.on("guildCreate", async (guild) => {
   }
 });
 
+// After a restart the old voice session is gone, but Discord can still show the bot in
+// the voice channel until that dead connection times out. The saved connection record
+// says where it was, and the bot's own voice state in the gateway cache shows the ghost.
+// Join that channel with a fresh session: Discord replaces the stale state with the live
+// one, so nobody has to remove the bot and add it again by hand.
+let voiceRestoreStarted = false;
+async function restoreVoiceConnectionsAfterRestart() {
+  if (voiceRestoreStarted) return;
+  voiceRestoreStarted = true;
+
+  const stored = getSetting("voiceBot", {});
+  const saved = Array.isArray(stored.activeConnections) ? stored.activeConnections : [];
+  const savedByGuild = new Map(saved.map((c) => [String(c.guildId), c]));
+  const guildIds = new Set([...savedByGuild.keys(), ...client.guilds.cache.keys()]);
+
+  let stations = null;
+
+  for (const guildId of guildIds) {
+    if (relayConnections.has(guildId) || voiceJoinInProgress.has(guildId)) continue;
+    const guild = client.guilds.cache.get(guildId);
+    if (!guild) continue;
+    try {
+      if (!(await isGuildAllowed(guildId))) continue;
+    } catch {
+      continue;
+    }
+
+    const savedEntry = savedByGuild.get(guildId) || null;
+    const ghost = guild.members.me?.voice?.channel ?? null;
+    const channelId = ghost?.id || savedEntry?.channelId || null;
+    if (!channelId) continue;
+
+    let channel = guild.channels.cache.get(channelId) || null;
+    if (!channel) {
+      channel = await guild.channels.fetch(channelId).catch(() => null);
+    }
+    if (!channel || typeof channel.isVoiceBased !== "function" || !channel.isVoiceBased()) continue;
+
+    try {
+      console.log(
+        ghost
+          ? `🔁 Relay bot still shows in voice after restart (guild ${guildId}) — rejoining ${channel.name}`
+          : `🔁 Relay bot rejoining its voice channel after restart (guild ${guildId}) — ${channel.name}`,
+      );
+      await playRelayRadio(channel);
+      if (!relayConnections.has(guildId)) continue;
+
+      const savedRailId = savedEntry?.stationMode === "dj" ? String(savedEntry.stationRailId || "") : "";
+      if (!savedRailId) continue;
+      if (!stations) stations = await fetchVoiceStations().catch(() => null);
+      const stillLive = (stations?.stations || []).some((s) => s.wsId === savedRailId);
+      if (stillLive) {
+        applyGuildStation(guildId, {
+          mode: "dj",
+          railId: savedRailId,
+          label: savedEntry.stationLabel || "DJ station",
+        });
+      } else {
+        console.log(
+          `🔁 Relay bot saved DJ station ${savedRailId} is not on stage now (guild ${guildId}) — staying on Main station`,
+        );
+      }
+    } catch (err) {
+      console.warn(
+        `⚠️ Relay bot could not rejoin voice after restart (guild ${guildId}):`,
+        err?.message || err,
+      );
+    }
+  }
+}
+
 client.once("clientReady", async () => {
   touchVoiceBotHeartbeat();
   const creds = loadVoiceCredentials();
@@ -2092,6 +2163,10 @@ client.once("clientReady", async () => {
   }, 8000);
 
   void updatePresenceFromBroadcastStatus();
+  // Let the gateway settle, then take back the voice channel the bot was in.
+  setTimeout(() => {
+    void restoreVoiceConnectionsAfterRestart();
+  }, 3000);
   setInterval(updatePresenceFromBroadcastStatus, 5000);
   setInterval(() => {
     void pruneAllStaleVoiceNotices(client, {
