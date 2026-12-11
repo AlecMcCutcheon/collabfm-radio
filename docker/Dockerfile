@@ -23,12 +23,17 @@ LABEL org.opencontainers.image.title="CollabFM" \
     org.opencontainers.image.source="https://github.com/AlecMcCutcheon/collabfm-radio" \
     org.opencontainers.image.licenses="CC-BY-NC-4.0" \
     org.opencontainers.image.vendor="Alec McCutcheon"
+# python3/make/g++ let the boot-time `npm install` in entrypoint.sh build native
+# modules (e.g. @discordjs/opus, better-sqlite3) when no prebuilt binary is available.
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
         ffmpeg \
         libopus0 \
         ca-certificates \
-        rsync && \
+        rsync \
+        python3 \
+        make \
+        g++ && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/*
 

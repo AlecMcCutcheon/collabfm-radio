@@ -35,6 +35,9 @@
     "tweetnacl": "^1.0.3",
     "ws": "^8.20.1"
   },
+  "optionalDependencies": {
+    "@discordjs/opus": "^0.10.0"
+  },
   "overrides": {
     "ws": "^8.20.1",
     "tar": "^7.5.7",

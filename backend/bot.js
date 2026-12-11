@@ -66,6 +66,7 @@ import {
   encodePcmRelayFrame,
   encodeLiveRailMessage,
   PCM_FRAME_BYTES as RELAY_PCM_FRAME_BYTES,
+  PCM_RELAY_MSG_PCM,
 } from "./src/radio/pcmRelayProtocol.js";
 import {
   publishBroadcastStatusChanged,
@@ -7513,6 +7514,7 @@ function isPCMSilence(pcmBuffer, threshold = liveAudioSettings.silenceThreshold)
 
 // PCM relay → TCP :4100 for relay-bot.js (Discord voice bot)
 let pcmRelayForwardedBytes = 0;
+let pcmRelayForwardedFrames = 0;
 let pcmRelayForwardLogTs = 0;
 const pcmRelayPendingBySocket = new WeakMap();
 const PCM_RELAY_SOCKET_MAX_PENDING = 500;
@@ -7526,6 +7528,7 @@ function flushPcmRelaySocket(sock) {
     try {
       const ok = sock.write(frame);
       pcmRelayForwardedBytes += frame.length;
+      if (frame[0] === PCM_RELAY_MSG_PCM) pcmRelayForwardedFrames += 1;
       pending.shift();
       if (!ok) {
         sock.once("drain", () => flushPcmRelaySocket(sock));
@@ -7570,6 +7573,7 @@ function forwardPcmRelayPacket(packet) {
         sock.once("drain", () => flushPcmRelaySocket(sock));
       } else {
         pcmRelayForwardedBytes += packet.length;
+        if (packet[0] === PCM_RELAY_MSG_PCM) pcmRelayForwardedFrames += 1;
       }
     } catch (err) {
       console.error("❌ PCM relay write error:", err.message);
@@ -7580,8 +7584,9 @@ function forwardPcmRelayPacket(packet) {
 
   if (pcmRelayForwardedBytes > 0 && Date.now() - pcmRelayForwardLogTs > 15000) {
     pcmRelayForwardLogTs = Date.now();
-    console.log(`🔊 PCM relay forwarded ${pcmRelayForwardedBytes} bytes to ${pcmRelayClients.size} client(s)`);
+    console.log(`🔊 PCM relay sent ${pcmRelayForwardedFrames} audio frame(s), ${pcmRelayForwardedBytes} bytes, to ${pcmRelayClients.size} client(s)`);
     pcmRelayForwardedBytes = 0;
+    pcmRelayForwardedFrames = 0;
   }
 }
 
