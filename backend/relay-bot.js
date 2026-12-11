@@ -178,6 +178,72 @@ const WEB_PORT = config.server?.webPort;
 // Audio format must match main server PCM bus (see pcmRelayProtocol.js)
 const PCM_FRAME_BYTES_LOCAL = PCM_FRAME_BYTES;
 
+/**
+ * Discord voice bitrate limits depend on server boosts. The channel's own bitrate is the
+ * effective cap for this connection, so aim the Opus encoder at it.
+ */
+const VOICE_ENCODER_MIN_BPS = 64_000;
+const VOICE_ENCODER_MAX_BPS = 384_000;
+const OPUS_SET_BITRATE_CTL = 4002;
+
+function resolveVoiceEncoderBitrateBps(voiceChannel) {
+  const raw = Number(voiceChannel?.bitrate);
+  const requested = Number.isFinite(raw) && raw > 0 ? raw : 96_000;
+  return Math.min(VOICE_ENCODER_MAX_BPS, Math.max(VOICE_ENCODER_MIN_BPS, Math.round(requested)));
+}
+
+/**
+ * Set the Opus encoder bitrate on the resource's encoder.
+ * prism-media's setBitrate stops at 128 kbps, so call the Opus library directly to reach
+ * boosted-server rates (128/256/384 kbps).
+ */
+function applyVoiceEncoderBitrate(resource, targetBps, guildId, voiceChannel) {
+  const prismEncoder = resource?.encoder || null;
+  if (!prismEncoder) {
+    console.warn(`⚠️ Relay bot has no Opus encoder (guild ${guildId}) — bitrate stays at library default`);
+    return null;
+  }
+
+  const lib = prismEncoder.encoder || null;
+  let applied = false;
+  try {
+    if (lib && typeof lib.setBitrate === "function") {
+      lib.setBitrate(targetBps);
+      applied = true;
+    } else if (lib && typeof lib.applyEncoderCTL === "function") {
+      lib.applyEncoderCTL(OPUS_SET_BITRATE_CTL, targetBps);
+      applied = true;
+    } else if (lib && typeof lib.encoderCTL === "function") {
+      lib.encoderCTL(OPUS_SET_BITRATE_CTL, targetBps);
+      applied = true;
+    }
+  } catch (error) {
+    console.warn(`⚠️ Relay bot could not set Opus bitrate (guild ${guildId}): ${error?.message || error}`);
+  }
+
+  // Fallback path: prism's own setter (capped at 128 kbps by the library).
+  if (!applied && typeof prismEncoder.setBitrate === "function") {
+    try {
+      prismEncoder.setBitrate(targetBps);
+      applied = true;
+    } catch {}
+  }
+
+  const libName = prismEncoder.constructor?.type || "unknown";
+  const channelBps = Number(voiceChannel?.bitrate);
+  const channelLabel = Number.isFinite(channelBps) && channelBps > 0
+    ? ` (channel cap ${Math.round(channelBps / 1000)} kbps)`
+    : " (channel cap unknown)";
+  console.log(`🎚️ Relay encoder bitrate (guild ${guildId}): ${Math.round(targetBps / 1000)} kbps${channelLabel} via ${libName}`);
+  if (!applied) {
+    console.warn(`⚠️ Relay bot failed to set Opus bitrate (guild ${guildId}) — encoder keeps its default`);
+  }
+  if (libName === "opusscript") {
+    console.warn("⚠️ Relay bot is using opusscript (pure JS Opus). Native @discordjs/opus gives better quality and lower CPU.");
+  }
+  return targetBps;
+}
+
 function discordRelayJoinBufferFrames() {
   const audio = getAudioSettings();
   const bufferMs = Number(audio.discordRelayBufferMs);
@@ -1435,6 +1501,10 @@ async function playRelayRadio(
       inputType: StreamType.Raw,
       silencePaddingFrames: 10,
     });
+
+    const encoderBitrateBps = resolveVoiceEncoderBitrateBps(voiceChannel);
+    applyVoiceEncoderBitrate(resource, encoderBitrateBps, guildId, voiceChannel);
+
     player.play(resource);
 
     relayConnections.set(guildId, {
