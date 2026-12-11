@@ -97,6 +97,7 @@ function voiceConnectionPayload(guildId, info) {
     stationMode,
     stationRailId: stationMode === "dj" ? String(info?.stationRailId || "") || null : null,
     stationLabel: info ? stationLabelForEntry(info) : "Main station",
+    noticeTextChannelId: info?.noticeTextChannelId ? String(info.noticeTextChannelId) : null,
   };
 }
 
@@ -2102,6 +2103,10 @@ async function restoreVoiceConnectionsAfterRestart() {
     }
 
     const savedEntry = savedByGuild.get(guildId) || null;
+    // The live notice belongs in the text channel the bot was started from, not in
+    // whatever channel happens to be handy after the restart.
+    const noticeChannelId =
+      savedEntry?.noticeTextChannelId || stored.noticeChannels?.[String(guildId)] || null;
     const ghost = guild.members.me?.voice?.channel ?? null;
     const channelId = ghost?.id || savedEntry?.channelId || null;
     if (!channelId) continue;
@@ -2112,13 +2117,32 @@ async function restoreVoiceConnectionsAfterRestart() {
     }
     if (!channel || typeof channel.isVoiceBased !== "function" || !channel.isVoiceBased()) continue;
 
+    // Only post the live notice if that text channel still exists and is readable.
+    let noticeChannelOk = null;
+    if (noticeChannelId) {
+      const noticeChannel =
+        guild.channels.cache.get(String(noticeChannelId)) ||
+        (await guild.channels.fetch(String(noticeChannelId)).catch(() => null));
+      if (
+        noticeChannel &&
+        typeof noticeChannel.isTextBased === "function" &&
+        noticeChannel.isTextBased()
+      ) {
+        noticeChannelOk = noticeChannel.id;
+      } else {
+        console.log(
+          `🔁 Relay bot saved notice channel is gone (guild ${guildId}) — rejoining without a live message`,
+        );
+      }
+    }
+
     try {
       console.log(
         ghost
           ? `🔁 Relay bot still shows in voice after restart (guild ${guildId}) — rejoining ${channel.name}`
           : `🔁 Relay bot rejoining its voice channel after restart (guild ${guildId}) — ${channel.name}`,
       );
-      await playRelayRadio(channel);
+      await playRelayRadio(channel, { textChannelId: noticeChannelOk });
       if (!relayConnections.has(guildId)) continue;
 
       const savedRailId = savedEntry?.stationMode === "dj" ? String(savedEntry.stationRailId || "") : "";
