@@ -2469,6 +2469,10 @@ function refreshRelayPresence(wsId) {
 
 // Native metadata storage system (array of websocket metadata)
 let nativeMetadataStore = []; // Array of { key: string, metadata: { title: string, artist: string, albumArt?: string, timestamp: number } }
+// Latest playback position per rail and per broadcaster. Kept apart from the
+// metadata store so a store cleanup cannot hide it.
+const lastTrackTimeInfoByKey = new Map();
+const TRACK_TIME_INFO_TTL_MS = 10 * 60 * 1000;
 const lastLoggedNativeMetadataSig = new Map();
 const lastLoggedStationMetadataSig = new Map();
 
@@ -3707,8 +3711,57 @@ http.createServer(async (req, res) => {
     return list;
   }
 
+  function rememberTrackTimeInfo(wsId, userId, metadata, timeInfo) {
+    const id = wsId || null;
+    const uid = userId != null ? String(userId) : null;
+    const keys = [];
+    if (id) keys.push(`rail:${id}`);
+    if (uid) keys.push(`user:${uid}`);
+    if (!timeInfo) {
+      for (const key of keys) lastTrackTimeInfoByKey.delete(key);
+      return;
+    }
+    const entry = {
+      positionMs: timeInfo.positionMs,
+      durationMs: timeInfo.durationMs,
+      playing: timeInfo.playing,
+      at: timeInfo.at,
+      title: metadata?.title || null,
+      artist: metadata?.artist || null,
+      savedAt: Date.now(),
+    };
+    for (const key of keys) lastTrackTimeInfoByKey.set(key, entry);
+  }
+
+  function readRememberedTrackTimeInfo(title, artist) {
+    let ctx = null;
+    try {
+      ctx = resolveBroadcasterRailContext();
+    } catch {}
+    const keys = [];
+    if (ctx?.wsId) keys.push(`rail:${ctx.wsId}`);
+    if (ctx?.userId) keys.push(`user:${String(ctx.userId)}`);
+    for (const key of keys) {
+      const entry = lastTrackTimeInfoByKey.get(key);
+      if (!entry) continue;
+      if (Date.now() - (entry.savedAt || 0) > TRACK_TIME_INFO_TTL_MS) continue;
+      if (title && !sameTrackName(entry.title, title)) continue;
+      if (artist && !sameTrackName(entry.artist, artist)) continue;
+      if (!(Number(entry.durationMs) > 0)) continue;
+      return {
+        positionMs: entry.positionMs,
+        durationMs: entry.durationMs,
+        playing: entry.playing === true,
+        at: entry.at || Date.now(),
+      };
+    }
+    return null;
+  }
+
   /** Freshest stored position for a track, or null. */
   function currentTrackTimeInfo(title = null, artist = null) {
+    const remembered = readRememberedTrackTimeInfo(title, artist);
+    if (remembered) return remembered;
     for (const stored of timeInfoCandidateStores()) {
       const timeInfo = stored?.timeInfo;
       if (!timeInfo) continue;
@@ -3750,7 +3803,7 @@ http.createServer(async (req, res) => {
       delete payload.timeInfo;
       logNativeMetadataOnce(
         `serve-time-none:${payload.title}:${payload.artist}`,
-        `📡 /api/metadata has no stored time-info for ${payload.title} by ${payload.artist}`,
+        `📡 /api/metadata has no stored time-info for ${payload.title} by ${payload.artist} (remembered=${lastTrackTimeInfoByKey.size} candidates=${timeInfoCandidateStores().length})`,
         payload,
       );
     }
@@ -4017,6 +4070,7 @@ http.createServer(async (req, res) => {
               isActiveRelayContentPolicyMuted();
 
             storeNativeMetadataByKey(storageKey, metadata);
+            rememberTrackTimeInfo(userWsId, userId, metadata, timeInfo);
 
             // Smart routing log (shared user key updated after rail wsId is finalized below)
             if (broadcasterName && broadcasterName.trim()) {
