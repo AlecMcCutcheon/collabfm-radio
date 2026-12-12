@@ -9,6 +9,7 @@ This guide splits per-site compatibility into small files so pull requests can a
 | DOM metadata scraping | `metadata.js` | `metadata.getPlayerMetadata`, optional `enrichMetadata`, DOM observer hooks |
 | License / URL enrichment | `metadata.js` | `metadata.enrichMetadata` (async) |
 | Stage media controls | `mediaControls.js` | `mediaControls.supports`, `mediaControls.simulateMediaKey` |
+| Player position / duration | `timeInfo.js` | `timeInfo.getTimeInfo` |
 
 Use **`sites/shared/`** for logic shared across sites (observers, MediaSession fallback, keyboard dispatch).
 
@@ -32,6 +33,7 @@ window.__collabfmSiteRegistry.push({
     clearState() {},
   },
   // mediaControls: { supports: true, simulateMediaKey(action) {} },
+  // timeInfo: { getTimeInfo() {} }, // optional: { positionMs, durationMs, playing, at }
 });
 ```
 
@@ -56,6 +58,7 @@ Only implement the sections your site needs. Media-only sites can omit `metadata
 - [ ] Broadcast from the new tab; title/artist appear on now playing
 - [ ] If license scraping: license link appears when applicable
 - [ ] If media controls: Stage → music note → play/pause/skip
+- [ ] If time info: progress bar under the track moves and matches the player
 - [ ] Tab switch / reconnect without page reload
 
 ## Shipping

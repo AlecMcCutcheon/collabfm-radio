@@ -31,6 +31,17 @@ let isCleaningUp = false; // Prevent overlapping cleanups
 // Native metadata tracking
 let currentMetadata = null;
 let lastSentMetadata = null;
+let lastTimeInfoPostAt = 0;
+const TIME_INFO_POST_MIN_MS = 800; // throttle for time-only metadata posts
+const TIME_INFO_MIN_DELTA_MS = 900;
+
+function timeInfoNeedsPost(previous, next) {
+  if (!next || typeof next.positionMs !== "number") return false;
+  if (!previous) return true;
+  if (previous.durationMs !== next.durationMs) return true;
+  if (!!previous.playing !== !!next.playing) return true;
+  return Math.abs(next.positionMs - (previous.positionMs || 0)) >= TIME_INFO_MIN_DELTA_MS;
+}
 let currentRelayUrl = null;
 let lastKnownTabId = null; // Track tab changes to reset metadata state
 let contentHeartbeatTimer = null; // periodic check to ensure content script exists
@@ -474,15 +485,15 @@ async function checkContentScriptAvailability() {
 
   try {
     console.log(`[Offscreen] Pinging content script in tab ${currentTabId} via background script`);
-    
+
     // Use background script as proxy since offscreen documents can't use chrome.tabs API
     const response = await sendToBackground({
       type: 'PING_CONTENT_SCRIPT',
       tabId: currentTabId
     });
-    
+
     console.log('[Offscreen] Content script ping response received:', response);
-    
+
     if (response && response.success) {
       console.log('[Offscreen] Content script ping successful');
       return true;
@@ -523,7 +534,7 @@ async function startContentScriptMetadataMonitoring() {
   metadataMonitoringStarting = true;
   try {
   console.log('[Offscreen] startContentScriptMetadataMonitoring called');
-  
+
   if (!currentTabId) {
     console.log('[Offscreen] No current tab ID, skipping metadata monitoring');
     return;
@@ -545,7 +556,7 @@ async function startContentScriptMetadataMonitoring() {
     }
 
     console.log('[Offscreen] Content script is ready, starting monitoring');
-    
+
     // Send message to content script to start monitoring via background script
     console.log('[Offscreen] Sending START_METADATA_MONITORING message to content script via background');
     const response = await sendToBackground({
@@ -553,9 +564,9 @@ async function startContentScriptMetadataMonitoring() {
       tabId: currentTabId,
       forceRestart: true,
     });
-    
+
     console.log('[Offscreen] Content script monitoring response:', response);
-    
+
     if (response && response.success) {
       console.log('[Offscreen] Content script metadata monitoring started successfully');
       await pullMetadataFromTab();
@@ -668,7 +679,7 @@ function sendMetadataUpdateToPopup(metadata, status = null, { allowClear = false
       type: 'METADATA_UPDATE',
       metadata: displayMetadata,
     };
-    
+
     if (status) {
       message.status = status;
     } else if (!displayMetadata?.title) {
@@ -676,7 +687,7 @@ function sendMetadataUpdateToPopup(metadata, status = null, { allowClear = false
     } else {
       message.status = 'Active metadata detected';
     }
-    
+
     chrome.runtime.sendMessage(message).catch(error => {
       // Ignore errors - popup might not be open
       console.log('Could not send metadata update to popup:', error.message);
@@ -699,9 +710,9 @@ async function startMetadataMonitoring() {
     lastSentMetadata = null;
   }
   lastKnownTabId = currentTabId;
-  
+
   console.log(`[Offscreen] Starting content script metadata monitoring for tab ${currentTabId}`);
-  
+
   metadataMonitoringActive = true;
   await startContentScriptMetadataMonitoring();
 
@@ -796,14 +807,14 @@ async function stopMetadataMonitoring() {
   metadataMonitoringActive = false;
   // Stop content script monitoring
   await stopContentScriptMetadataMonitoring();
-  
+
   currentMetadata = null;
   lastSentMetadata = null;
   lastKnownTabId = null;
-  
+
   // Clear popup display when monitoring stops
   sendMetadataUpdateToPopup(null, null, { allowClear: true });
-  
+
   console.log('Stopped content script metadata monitoring');
 }
 
@@ -815,7 +826,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   // Handle synchronous status requests immediately
   if (message.type === 'GET_BROADCAST_STATUS') {
-    sendResponse({ 
+    sendResponse({
       status: broadcastStatus,
       tabId: currentTabId
     });
@@ -855,32 +866,41 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   // Handle metadata updates from content script
   if (message.type === 'METADATA_FROM_CONTENT_SCRIPT') {
     const { metadata, origin, tabId } = message;
-    
+
     // Only process metadata if it's from the current recorded tab
     // Use tabId from message (set by background script) since message comes through proxy
     if (tabId === currentTabId) {
       console.log(`Metadata received from content script (tab ${currentTabId}, origin: ${origin}):`, metadata);
-      
+
       if (metadata) {
         // Check if metadata has actually changed from what we last sent
-        const hasChanged = !lastSentMetadata || 
-          lastSentMetadata.title !== metadata.title || 
+        const trackChanged = !lastSentMetadata ||
+          lastSentMetadata.title !== metadata.title ||
           lastSentMetadata.artist !== metadata.artist ||
           String(lastSentMetadata.albumArt || "") !== String(metadata.albumArt || "");
-        
+        const timeChanged = timeInfoNeedsPost(lastSentMetadata?.timeInfo, metadata.timeInfo);
+        const hasChanged = trackChanged || timeChanged;
+
         console.log(`[Offscreen] Metadata change check:`, {
           lastSent: lastSentMetadata,
           current: metadata,
-          hasChanged
+          hasChanged,
+          trackChanged,
+          timeChanged
         });
-        
+
         currentMetadata = metadata;
         sendMetadataUpdateToPopup(currentMetadata, 'Active metadata detected');
         const shouldPost = hasChanged || broadcastStatus === "connecting";
-        if (shouldPost) {
+        const timeOnly = shouldPost && !trackChanged && broadcastStatus !== "connecting";
+        const throttled = timeOnly && Date.now() - lastTimeInfoPostAt < TIME_INFO_POST_MIN_MS;
+        if (throttled) {
+          // Skip this tick; the next one carries a newer position.
+        } else if (shouldPost) {
           if (broadcastStatus === "connected" || broadcastStatus === "connecting") {
             void sendMetadataToBackend(metadata);
           }
+          if (timeOnly) lastTimeInfoPostAt = Date.now();
           lastSentMetadata = { ...metadata };
         }
       } else if (broadcastStatus !== 'connected') {
@@ -946,7 +966,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           message.bitrate
         );
         sendResponse(result);
-      } 
+      }
       else if (message.type === 'STOP_BROADCAST') {
         await stopBroadcastAsync({ reason: message.reason || null });
         sendResponse({ success: true, status: 'disconnected' });
@@ -967,7 +987,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       sendResponse({ success: false, error: error.message });
     }
   })();
-  
+
   return true;
 });
 
@@ -980,7 +1000,7 @@ async function startBroadcast(tabId, streamId, relayUrl, volume, apiOriginOpt, d
       throw new Error('Another operation is in progress. Please wait.');
     }
   }
-  
+
   // Check if there's already an active broadcast
   if (broadcastStatus === 'connected' || recorder || ws || tabStream || audioCtx) {
     console.log('Previous broadcast still active. Waiting for cleanup...');
@@ -989,15 +1009,15 @@ async function startBroadcast(tabId, streamId, relayUrl, volume, apiOriginOpt, d
     console.log('  ws:', ws ? 'exists' : 'null');
     console.log('  tabStream:', tabStream ? 'exists' : 'null');
     console.log('  audioCtx:', audioCtx ? 'exists' : 'null');
-    
+
     throw new Error('Previous broadcast not fully stopped. Please wait 2 seconds and try again.');
   }
-  
+
   isOperating = true;
-  
+
   try {
     console.log('Starting fresh broadcast with streamId:', streamId, 'relayUrl:', relayUrl);
-    
+
     currentRelayUrl = relayUrl;
     const requestedKbps = Math.round(Number(bitrateKbpsOpt));
     currentBitrateKbps = Number.isFinite(requestedKbps) && requestedKbps > 0
@@ -1048,7 +1068,7 @@ async function startBroadcast(tabId, streamId, relayUrl, volume, apiOriginOpt, d
       console.error('  Message:', captureError.message);
       console.error('  Full error:', captureError);
       console.error('  Stream ID was:', streamId);
-      
+
       // Provide helpful error message based on error type
       let errorMsg = 'Tab capture failed';
       if (captureError.name === 'NotAllowedError') {
@@ -1060,7 +1080,7 @@ async function startBroadcast(tabId, streamId, relayUrl, volume, apiOriginOpt, d
       } else {
         errorMsg = `Tab capture failed: ${captureError.name} - ${captureError.message}`;
       }
-      
+
       throw new Error(errorMsg);
     }
 
@@ -1277,9 +1297,9 @@ async function startBroadcast(tabId, streamId, relayUrl, volume, apiOriginOpt, d
           }
           startMetadataBootstrapPoll();
         }
-        
+
         resolve({
-          success: true, 
+          success: true,
           status: 'connected',
           message: 'Broadcasting started successfully'
         });
@@ -1301,8 +1321,8 @@ async function startBroadcast(tabId, streamId, relayUrl, volume, apiOriginOpt, d
   } catch (error) {
     console.error('Start broadcast error:', error);
     await stopBroadcastAsync();
-    return { 
-      success: false, 
+    return {
+      success: false,
       error: error.message,
       status: 'disconnected'
     };
@@ -1318,13 +1338,13 @@ async function stopBroadcastAsync({ reason = null } = {}) {
     console.log('Cleanup already in progress, skipping...');
     return;
   }
-  
+
   isCleaningUp = true;
   console.log('Stopping broadcast (async cleanup)...');
-  
+
   // Stop metadata monitoring first
   stopMetadataMonitoring();
-  
+
   // Stop recorder first
   if (recorder) {
     try {
@@ -1340,25 +1360,25 @@ async function stopBroadcastAsync({ reason = null } = {}) {
       console.error('Error stopping recorder:', error);
     }
   }
-  
+
   // Close WebSocket properly
   if (ws) {
     try {
       const currentState = ws.readyState;
       console.log('  WebSocket state before close:', currentState);
-      
+
       // Remove all event handlers FIRST to prevent callbacks
       ws.onopen = null;
       ws.onerror = null;
       ws.onclose = null;
       ws.onmessage = null;
-      
+
       if (currentState === WebSocket.OPEN || currentState === WebSocket.CONNECTING) {
         ws.close(1000, 'Broadcast stopped'); // Normal closure
         // Wait for close to complete
         await new Promise(resolve => setTimeout(resolve, 100));
       }
-      
+
       ws = null;
       console.log('  WebSocket closed');
     } catch (error) {
@@ -1366,7 +1386,7 @@ async function stopBroadcastAsync({ reason = null } = {}) {
       ws = null;
     }
   }
-  
+
   // Stop all tracks in the stream
   if (tabStream) {
     try {
@@ -1382,7 +1402,7 @@ async function stopBroadcastAsync({ reason = null } = {}) {
       tabStream = null;
     }
   }
-  
+
   // Close audio context and wait for it
   if (audioCtx) {
     try {
@@ -1421,7 +1441,7 @@ async function stopBroadcastAsync({ reason = null } = {}) {
   } catch (error) {
     // Ignore - listener might not exist
   }
-  
+
   // Clear flags last
   isCleaningUp = false;
   isOperating = false;
@@ -1562,8 +1582,8 @@ async function switchTab(newTabId, newStreamId, volume = 1) {
 
   } catch (error) {
     console.error('Tab switch error:', error);
-    return { 
-      success: false, 
+    return {
+      success: false,
       error: error.message,
       status: broadcastStatus
     };

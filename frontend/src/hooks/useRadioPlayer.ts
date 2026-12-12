@@ -392,7 +392,7 @@ export function useRadioPlayer(options?: { shareToken?: string }) {
     }, {
       shareToken,
     });
-    const id = window.setInterval(() => void refreshStatus(), 6000);
+    const id = window.setInterval(() => void refreshStatus(), 3000);
     return () => {
       unsubscribe();
       window.clearInterval(id);

@@ -21,6 +21,7 @@ import { ListenerRosterModal } from "./ListenerRosterModal";
 import { SessionSongLogModal } from "./SessionSongLogModal";
 import { MediaControlPanel } from "./MediaControlPanel";
 import { StreamStallTelemetryPanel } from "./StreamStallTelemetryPanel";
+import { TrackProgressBar } from "./TrackProgressBar";
 
 type Player = ReturnType<typeof useRadioPlayer>;
 
@@ -385,6 +386,13 @@ export function RadioPanel({
                     </a>
                   ) : null}
                 </div>
+              ) : null}
+              {player.metadata.timeInfo && player.metadata.timeInfo.durationMs > 0 ? (
+                <TrackProgressBar
+                  timeInfo={player.metadata.timeInfo}
+                  trackId={`${player.metadata.title}|||${player.metadata.artist}`}
+                  className="mt-2 max-w-md"
+                />
               ) : null}
             </div>
             {nowPlayingSocial?.canHeart && (

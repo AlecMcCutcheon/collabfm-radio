@@ -535,6 +535,13 @@ export interface StreamInfo {
   note: string;
 }
 
+export interface TrackTimeInfo {
+  positionMs: number;
+  durationMs: number;
+  playing: boolean;
+  at: number;
+}
+
 export interface SongMetadata {
   title: string;
   artist: string;
@@ -544,6 +551,7 @@ export interface SongMetadata {
   sourceLabel?: string;
   licenseType?: string;
   licenseUrl?: string;
+  timeInfo?: TrackTimeInfo;
 }
 
 export interface BroadcastStatus {

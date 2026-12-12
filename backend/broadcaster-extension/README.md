@@ -21,7 +21,7 @@ sites/
   jamendo/              # Jamendo metadata, license API enrichment, media controls
   fma/              # Free Music Archive metadata + license scraping
   ncs/              # NoCopyrightSounds DOM metadata
-  youtube-music/    # Media controls adapter
+  youtube-music/    # Media controls + player time info (position / duration)
   soundcloud/       # Media controls adapter
   ibroadcast/       # iBroadcast media controls (MediaSession metadata)
   registry.js       # Resolves the active site and delegates metadata / controls
@@ -30,6 +30,21 @@ content.js          # Thin orchestrator (monitoring loop, messaging)
 ```
 
 Each site adapter registers on `window.__collabfmSiteRegistry`. `sites/registry.js` exposes `window.__collabfmSites` for `content.js`.
+
+## Optional time info (playback progress)
+
+A site can report the player position so the site shows a progress bar under the track. Add a `timeInfo` section with `getTimeInfo()` that returns:
+
+```javascript
+timeInfo: {
+  positionMs: 206000,  // elapsed, integer ms
+  durationMs: 222000,  // track length, integer ms (> 0)
+  playing: true,       // player is advancing
+  at: Date.now(),      // capture time in the extension
+}
+```
+
+Return `null` when the player is live, paused at an unknown spot, or the text does not parse. `content.js` attaches the value to the metadata it sends, and reads it again on a 1 s timer so the position stays current between track changes. Only YouTube Music (`sites/youtube-music/timeInfo.js`) ships it today.
 
 ## Adding a site
 

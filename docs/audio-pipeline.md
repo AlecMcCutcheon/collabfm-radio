@@ -133,7 +133,7 @@ sequenceDiagram
 
 Fixed in code (not config): `webStreamDelayMs`, `pcmInitialBufferMs`, and `pcmUnderrunHoldMs` are all `0`.
 
-Optional cache TTLs (defaults in code): `limits.lastfmCacheTtlMs` (600000), `limits.albumArtCacheTtlMs` (300000).
+Optional cache TTL (default in code): `limits.albumArtCacheTtlMs` (300000).
 
 First-run defaults: `scripts/ensure-config.js` (server file) and Admin → Radio (operational settings seeded on first DB init).
 

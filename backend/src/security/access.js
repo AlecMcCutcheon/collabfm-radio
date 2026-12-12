@@ -22,7 +22,6 @@ export const SHARE_TOKEN_READ_API_PATHS = new Set([
   "/api/chat/typing",
   "/api/broadcast-status",
   "/api/metadata",
-  "/api/lastfm",
   "/api/status-json.xsl",
   "/api/search",
   "/api/art/track",
@@ -32,7 +31,6 @@ export const SHARE_TOKEN_READ_API_PATHS = new Set([
 export function isShareTokenReadablePath(apiPath) {
   if (SHARE_TOKEN_READ_API_PATHS.has(apiPath)) return true;
   if (apiPath.startsWith("/api/metadata")) return true;
-  if (apiPath.startsWith("/api/lastfm")) return true;
   if (apiPath.startsWith("/api/search")) return true;
   if (/^\/api\/avatars\/\d+$/.test(apiPath)) return true;
   return false;

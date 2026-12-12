@@ -33,6 +33,14 @@
     return null;
   }
 
+  function findTimeInfoSite() {
+    const host = currentHost();
+    for (const site of sites) {
+      if (site.timeInfo?.getTimeInfo && site.matches?.(host)) return site;
+    }
+    return null;
+  }
+
   window.__collabfmSites = {
     list: () => sites.map((site) => ({ id: site.id, label: site.label })),
 
@@ -79,6 +87,16 @@
 
     getSourceLabel() {
       return matchSite()?.label ?? null;
+    },
+
+    getTimeInfo() {
+      const site = findTimeInfoSite();
+      if (!site?.timeInfo?.getTimeInfo) return null;
+      try {
+        return site.timeInfo.getTimeInfo() || null;
+      } catch {
+        return null;
+      }
     },
 
     simulateMediaKey(action) {

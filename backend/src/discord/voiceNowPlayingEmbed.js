@@ -1,9 +1,18 @@
 import { EmbedBuilder } from "discord.js";
 import { friendlySourceLabel } from "../content/sourceLabel.js";
+import { getConfiguredPublicBaseUrl } from "../http/publicBaseUrl.js";
 
-/** Discord can fetch this; used when no HTTPS art is available. */
-const FALLBACK_ART_URL =
-  "https://lastfm.freetls.fastly.net/i/u/300x300/2a96cbdbe1be9204750171f9b30e40.jpg";
+/** Public site art for this track, used when the cover art is not reachable by Discord. */
+function fallbackArtUrl(title, artist) {
+  const origin = getConfiguredPublicBaseUrl();
+  if (!origin) return null;
+  const params = new URLSearchParams({
+    title: String(title || "Unknown Track"),
+    artist: String(artist || "Unknown Artist"),
+    size: "300",
+  });
+  return `${origin}/art/track?${params.toString()}`;
+}
 
 function normalizeTitle(title) {
   if (title == null) return null;
@@ -50,10 +59,10 @@ function isDiscordReachableUrl(url) {
   }
 }
 
-export function resolveDiscordEmbedArtUrl(albumArtUrl) {
+export function resolveDiscordEmbedArtUrl(albumArtUrl, { title = "", artist = "" } = {}) {
   const candidate = String(albumArtUrl || "").trim();
   if (isDiscordReachableUrl(candidate)) return candidate;
-  return FALLBACK_ART_URL;
+  return fallbackArtUrl(title, artist);
 }
 
 function isPublicHttpUrl(url) {
@@ -154,7 +163,7 @@ export function buildVoiceNowPlayingEmbed({
   const station = String(stationLabel || "Main station").trim() || "Main station";
   const brand = String(radioDisplayName || "Radio").trim() || "Radio";
   const dj = String(djName || "").trim();
-  const artUrl = resolveDiscordEmbedArtUrl(albumArtUrl);
+  const artUrl = resolveDiscordEmbedArtUrl(albumArtUrl, { title, artist });
   const linkFields = extractTrackLinkFields({
     url,
     licenseUrl,
@@ -179,8 +188,8 @@ export function buildVoiceNowPlayingEmbed({
   const embed = new EmbedBuilder()
     .setAuthor({ name: brand })
     .setColor(color)
-    .setTitle("Now Playing")
-    .setThumbnail(artUrl);
+    .setTitle("Now Playing");
+  if (artUrl) embed.setThumbnail(artUrl);
 
   if (normalizedTitle || normalizedArtist) {
     const lines = [];

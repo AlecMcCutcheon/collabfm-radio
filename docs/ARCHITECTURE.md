@@ -167,7 +167,7 @@ Before setup completes, only setup, listen, extension, avatars, broadcaster, and
 
 **GET examples (share token):**
 
-- `/api/broadcast-status`, `/api/metadata`, `/api/lastfm`, `/api/status-json.xsl`
+- `/api/broadcast-status`, `/api/metadata`, `/api/status-json.xsl`
 - `/api/search`, `/api/party-effects`
 - `/api/messages`, `/api/chat/unread`, `/api/requests`, `/api/host-members`
 - `/api/presence/roster`, `/api/chat/typing`, `/api/users/public-profile`

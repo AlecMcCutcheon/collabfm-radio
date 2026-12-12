@@ -17,7 +17,10 @@ if (window.radioBroadcasterContentScriptLoaded) {
   let metadataUnavailableCount = 0;
   let isPageUnloading = false;
   let lastSentCapabilities = null;
+  let timeInfoInterval = null;
   const MAX_UNAVAILABLE_COUNT = 3;
+  const TIME_INFO_INTERVAL_MS = 1000;
+  const TIME_INFO_MIN_DELTA_MS = 900;
 
   function normalizedPageSite() {
     return (
@@ -65,13 +68,59 @@ if (window.radioBroadcasterContentScriptLoaded) {
     }
   }
 
+  function readTimeInfo() {
+    try {
+      return sites()?.getTimeInfo?.() ?? null;
+    } catch {
+      return null;
+    }
+  }
+
   async function getCurrentMetadata() {
+    const timeInfo = readTimeInfo();
     const siteMeta = await sites()?.getPlayerMetadata?.();
     if (siteMeta?.title && siteMeta?.artist) {
-      return siteMeta;
+      return timeInfo ? { ...siteMeta, timeInfo } : siteMeta;
     }
 
-    return mediaSession()?.getMediaSessionMetadata?.() ?? null;
+    const sessionMeta = await (mediaSession()?.getMediaSessionMetadata?.() ?? null);
+    if (sessionMeta && timeInfo) {
+      return { ...sessionMeta, timeInfo };
+    }
+    return sessionMeta;
+  }
+
+  function timeInfoHasMoved(previous, next) {
+    if (!next || typeof next.positionMs !== "number") return false;
+    if (!previous) return true;
+    if (previous.durationMs !== next.durationMs) return true;
+    if (!!previous.playing !== !!next.playing) return true;
+    return Math.abs(next.positionMs - (previous.positionMs || 0)) >= TIME_INFO_MIN_DELTA_MS;
+  }
+
+  // Position ticks on their own timer so the bar on the site stays current between
+  // (slower) track checks. Silent unless the position actually moved.
+  function checkTimeInfo() {
+    if (!lastSentMetadata?.title || !lastSentMetadata?.artist) return;
+    const timeInfo = readTimeInfo();
+    if (!timeInfoHasMoved(lastSentMetadata.timeInfo, timeInfo)) return;
+    const next = { ...lastSentMetadata, timeInfo };
+    lastSentMetadata = next;
+    sendMetadataUpdate(next);
+  }
+
+  function startTimeInfoMonitoring() {
+    stopTimeInfoMonitoring();
+    timeInfoInterval = setInterval(() => {
+      checkTimeInfo();
+    }, TIME_INFO_INTERVAL_MS);
+  }
+
+  function stopTimeInfoMonitoring() {
+    if (timeInfoInterval) {
+      clearInterval(timeInfoInterval);
+      timeInfoInterval = null;
+    }
   }
 
   function sendMetadataUpdate(metadata) {
@@ -207,6 +256,7 @@ if (window.radioBroadcasterContentScriptLoaded) {
         clearInterval(metadataInterval);
         metadataInterval = null;
       }
+      stopTimeInfoMonitoring();
       clearMetadataBootstrapTimers();
       sites()?.stopMetadataObservers?.();
       sites()?.clearSiteState?.();
@@ -235,6 +285,7 @@ if (window.radioBroadcasterContentScriptLoaded) {
       scheduleMetadataBootstrapChecks();
       sites()?.startMetadataObservers?.(() => checkMetadata());
       void checkMetadata();
+      startTimeInfoMonitoring();
 
       if (message.forceRestart !== false) {
         void getCurrentMetadata()
@@ -266,6 +317,7 @@ if (window.radioBroadcasterContentScriptLoaded) {
         clearInterval(metadataInterval);
         metadataInterval = null;
       }
+      stopTimeInfoMonitoring();
       clearMetadataBootstrapTimers();
       sites()?.stopMetadataObservers?.();
       sites()?.clearSiteState?.();
@@ -289,6 +341,7 @@ if (window.radioBroadcasterContentScriptLoaded) {
       clearInterval(metadataInterval);
       metadataInterval = null;
     }
+    stopTimeInfoMonitoring();
     clearMetadataBootstrapTimers();
     sites()?.stopMetadataObservers?.();
     sites()?.clearSiteState?.();

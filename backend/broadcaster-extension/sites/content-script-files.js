@@ -13,6 +13,7 @@ export const CONTENT_SCRIPT_FILES = [
   "sites/ncs/metadata.js",
   "sites/jamendo/mediaControls.js",
   "sites/youtube-music/mediaControls.js",
+  "sites/youtube-music/timeInfo.js",
   "sites/soundcloud/mediaControls.js",
   "sites/ibroadcast/mediaControls.js",
   "sites/registry.js",

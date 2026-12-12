@@ -302,14 +302,7 @@ function cleanupPersistence() {
     }
     if (pruned > 0) { try { persistWsTokens(); } catch {} }
 
-    // Last.fm cache (remove beyond TTL to keep file small)
-    let lfPruned = 0;
-    for (const [k, v] of Array.from(lastfmCredCache.entries())) {
-      if (!v?.ts || (now - v.ts) > LASTFM_CACHE_TTL_MS) { lastfmCredCache.delete(k); lfPruned++; }
-    }
-    if (lfPruned > 0) { try { saveLastfmCache(); } catch {} }
-
-    try { debugLog('cleanup_persistence', { sessions: discordSessions.length, wsTokens: issuedWsTokens.size, lastfmCache: lastfmCredCache.size }); } catch {}
+    try { debugLog('cleanup_persistence', { sessions: discordSessions.length, wsTokens: issuedWsTokens.size }); } catch {}
   } catch {}
 }
 try { cleanupPersistence(); } catch {}
@@ -619,55 +612,6 @@ const SYNC_CHANNEL_ID =
   rawSyncChannelId == null || rawSyncChannelId === "None" ? null : rawSyncChannelId;
 const SYNC_ENABLED = SYNC_CHANNEL_ID !== null;
 const discordIdToHashMap = new Map(); // In-memory: Discord ID -> hash
-
-// -----------------
-// Last.fm override state
-// -----------------
-const LASTFM_CACHE_TTL_MS = config.limits?.lastfmCacheTtlMs ?? 600_000;
-const lastfmCredCache = new Map(); // hash -> { valid: boolean, ts: number }
-const LASTFM_CACHE_FILE = path.join(STORAGE_DIR, 'lastfm_cache.json');
-function saveLastfmCache() {
-  try {
-    const obj = {};
-    for (const [k, v] of lastfmCredCache.entries()) obj[k] = v;
-    fs.writeFileSync(LASTFM_CACHE_FILE, JSON.stringify(obj, null, 2));
-    debugLog('lastfm_cache_saved', { count: lastfmCredCache.size });
-  } catch (e) { try { debugLog('lastfm_cache_save_error', { message: e?.message || String(e) }); } catch {} }
-}
-function loadLastfmCache() {
-  try {
-    if (!fs.existsSync(LASTFM_CACHE_FILE)) return;
-    const raw = fs.readFileSync(LASTFM_CACHE_FILE, 'utf8');
-    const obj = JSON.parse(raw);
-    const now = Date.now();
-    if (obj && typeof obj === 'object') {
-      for (const k of Object.keys(obj)) {
-        const v = obj[k];
-        if (v && typeof v === 'object' && typeof v.ts === 'number') {
-          // keep entries; they expire at read time where we check TTL
-          lastfmCredCache.set(k, v);
-        }
-      }
-    }
-    debugLog('lastfm_cache_loaded', { count: lastfmCredCache.size });
-  } catch (e) { try { debugLog('lastfm_cache_load_error', { message: e?.message || String(e) }); } catch {} }
-}
-loadLastfmCache();
-let currentLastfmOverride = null; // { user, apiKey, wsId }
-let currentLastfmHash = null;
-function hashLastfmCred(user, apiKey) {
-  try {
-    return crypto
-      .createHmac("sha256", "collabfm:lastfm-cache-v1")
-      .update(String(user))
-      .update("\0")
-      .update(String(apiKey))
-      .digest("hex");
-  } catch {
-    return `${user}|${apiKey}`;
-  }
-}
-    
 
 // Legacy Discord radio client (optional — disabled after v2 setup)
 const client = new Client({
@@ -1896,19 +1840,16 @@ async function fetchSongInfo() {
     let newArtist = "N/A";
     
     try {
-      // OLD CODE - KEEP UNTIL CONFIRMED WORKING: Direct Last.fm fetching with overrides
-      // ... removed in favor of backend-stabilized endpoint below ...
-
-      // NEW CODE - Use backend-stabilized endpoint so bot inherits delay/artwork
+      // Use the metadata endpoint so the bot inherits the same track as the web UI
       const controller = new AbortController();
       const t = setTimeout(() => controller.abort(), 5000);
-      const lfRes = await fetch(`http://127.0.0.1:${config.server.webPort}/api/metadata`, { signal: controller.signal });
+      const metaRes = await fetch(`http://127.0.0.1:${config.server.webPort}/api/metadata`, { signal: controller.signal });
       clearTimeout(t);
-      if (!lfRes.ok) throw new Error(`lastfm endpoint ${lfRes.status}`);
-      const lastfmData = await lfRes.json();
-      if (lastfmData && lastfmData.disabled) {
+      if (!metaRes.ok) throw new Error(`metadata endpoint ${metaRes.status}`);
+      const metaData = await metaRes.json();
+      if (metaData && metaData.disabled) {
         // Metadata disabled: announce broadcaster only
-        const name = lastfmData?.broadcaster?.displayName || lastfmData?.broadcaster?.userId || 'Someone';
+        const name = metaData?.broadcaster?.displayName || metaData?.broadcaster?.userId || 'Someone';
         newTitle = `${name} is playing music`;
         newArtist = '';
         // Do not update Icecast metadata per-track; it's static
@@ -1922,18 +1863,20 @@ async function fetchSongInfo() {
         ) {
           newTitle = native.title;
           newArtist = native.artist;
+        } else if (
+          metaData?.title &&
+          metaData?.artist &&
+          broadcastStatus.active &&
+          !isPlaceholderPlaybackTitle(metaData.title)
+        ) {
+          newTitle = metaData.title;
+          newArtist = metaData.artist;
         } else {
-          const track = lastfmData?.recenttracks?.track?.[0];
-          if (track && track['@attr']?.nowplaying === 'true') {
-            newTitle = track.name || "N/A";
-            newArtist = track.artist?.['#text'] || track.artist || "N/A";
-          } else {
-            newTitle = currentSong || "N/A";
-            newArtist = currentArtist || "N/A";
-          }
+          newTitle = currentSong || "N/A";
+          newArtist = currentArtist || "N/A";
         }
       }
-    } catch (lastfmErr) {
+    } catch (metaErr) {
       newTitle = currentSong || "N/A";
       newArtist = currentArtist || "N/A";
     }
@@ -2538,6 +2481,28 @@ function nativeMetadataUnchanged(existing, next) {
   return !!existing && nativeMetadataContentSig(existing) === nativeMetadataContentSig(next);
 }
 
+const MAX_TIME_INFO_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Optional playback position sent with metadata. `at` becomes the server receipt time so
+ * the client can smooth its progress bar from a known point.
+ */
+function normalizeTimeInfo(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const positionMs = Number(raw.positionMs);
+  const durationMs = Number(raw.durationMs);
+  if (!Number.isFinite(positionMs) || !Number.isFinite(durationMs)) return null;
+  if (positionMs < 0 || durationMs <= 0) return null;
+  if (positionMs > MAX_TIME_INFO_MS || durationMs > MAX_TIME_INFO_MS) return null;
+  const roundedDuration = Math.round(durationMs);
+  return {
+    positionMs: Math.min(Math.round(positionMs), roundedDuration),
+    durationMs: roundedDuration,
+    playing: raw.playing === true,
+    at: Date.now(),
+  };
+}
+
 function logNativeMetadataOnce(key, message, meta) {
   const sig = nativeMetadataContentSig(meta);
   if (lastLoggedNativeMetadataSig.get(key) === sig) return false;
@@ -3006,7 +2971,6 @@ function logRelayConnectSummary({
   userId,
   displayName,
   broadcastName,
-  hasLastfm,
   becameActive,
 }) {
   const lines = [
@@ -3015,7 +2979,6 @@ function logRelayConnectSummary({
     `   wsId: ${wsId}`,
     `   user: ${userId}${displayName ? ` (${displayName})` : ""}`,
     `   device label: ${broadcastName || "—"}`,
-    `   last.fm: ${hasLastfm ? "yes" : "no"}`,
     `   stream: ${becameActive ? "ACTIVE — on air" : "standby"}`,
   ];
   console.log(lines.join("\n"));
@@ -3531,8 +3494,6 @@ http.createServer(async (req, res) => {
       isPrivateNetworkRemote(req.socket?.remoteAddress || "") &&
       (apiPath === "/api/metadata" ||
         apiPath.startsWith("/api/metadata") ||
-        apiPath === "/api/lastfm" ||
-        apiPath.startsWith("/api/lastfm") ||
         apiPath === "/api/broadcast-status" ||
         apiPath === "/api/status-json.xsl" ||
         apiPath === "/api/art/track" ||
@@ -3724,8 +3685,37 @@ http.createServer(async (req, res) => {
   }
   const metaState = globalThis.__metaState;
 
-  function isLastfmPlaceholder(url) {
-    return !!(url && url.includes('2a96cbd8b46e442fc41c2b86b821562f'));
+  function currentTrackTimeInfo() {
+    const native = getNativeMetadataForActiveRail();
+    const timeInfo = native?.timeInfo;
+    if (!timeInfo) return null;
+    const positionMs = Number(timeInfo.positionMs);
+    const durationMs = Number(timeInfo.durationMs);
+    if (!Number.isFinite(positionMs) || !Number.isFinite(durationMs) || durationMs <= 0) return null;
+    return {
+      positionMs: Math.max(0, Math.min(Math.round(positionMs), Math.round(durationMs))),
+      durationMs: Math.round(durationMs),
+      playing: timeInfo.playing === true,
+      at: Number(timeInfo.at) || Date.now(),
+    };
+  }
+
+  /**
+   * Re-attach the freshest position to a response, including cached payloads.
+   * A cached payload can still describe the previous track during the swap delay, so the
+   * position is only attached when the payload names the track the position belongs to.
+   */
+  function applyTimeInfoToPayload(payload) {
+    if (!payload || typeof payload !== "object") return payload;
+    const native = getNativeMetadataForActiveRail();
+    const timeInfo = currentTrackTimeInfo();
+    const sameTrack =
+      !!native &&
+      String(payload.title || "") === String(native.title || "") &&
+      String(payload.artist || "") === String(native.artist || "");
+    if (timeInfo && sameTrack) payload.timeInfo = timeInfo;
+    else delete payload.timeInfo;
+    return payload;
   }
 
   async function headOk(url) {
@@ -3775,7 +3765,7 @@ http.createServer(async (req, res) => {
     } catch { return null; }
   }
 
-  async function resolveAlbumArt(title, artist, lastfmImages) {
+  async function resolveAlbumArt(title, artist) {
     // Skip album art resolution for invalid titles/artists
     if (!title || !artist || title === 'Unknown Title' || artist === 'Unknown Artist') {
       return null;
@@ -3788,26 +3778,8 @@ http.createServer(async (req, res) => {
       return cached.url;
     }
 
-    let result = null;
-
-    // Prefer Last.fm non-placeholder if valid - limit to first few images to speed up
-    if (Array.isArray(lastfmImages) && lastfmImages.length) {
-      const imagesToCheck = lastfmImages.slice(-3); // Only check last 3 images (highest quality)
-      for (let i = imagesToCheck.length - 1; i >= 0; i--) {
-        const url = imagesToCheck[i]?.['#text'];
-        if (url && !isLastfmPlaceholder(url)) {
-          if (await headOk(url)) {
-            result = url;
-            break; // Found valid image, stop checking
-          }
-        }
-      }
-    }
-
-    // Fallback to MusicBrainz + Cover Art Archive only if no Last.fm image found
-    if (!result) {
-      result = await searchMusicBrainzCover(title, artist);
-    }
+    // MusicBrainz + Cover Art Archive lookup
+    const result = await searchMusicBrainzCover(title, artist);
 
     if (result) {
       albumArtCache.set(cacheKey, { url: result, timestamp: Date.now() });
@@ -3826,16 +3798,9 @@ http.createServer(async (req, res) => {
     return result;
   }
 
-  // Unified metadata endpoint (formerly /api/lastfm). Keep /api/lastfm as alias.
-  if (
-    req.url === "/api/metadata" || req.url.startsWith("/api/metadata?") ||
-    req.url === "/api/lastfm" || req.url.startsWith("/api/lastfm?")
-  ) {
+  // Unified metadata endpoint
+  if (req.url === "/api/metadata" || req.url.startsWith("/api/metadata?")) {
     try {
-      const url = new URL(req.url, `http://${req.headers.host}`);
-      const userParam = url.searchParams.get('user');
-      const keyParam = url.searchParams.get('api_key');
-      const limit = url.searchParams.get('limit') || '1';
 
       // Handle POST requests for native metadata submission
       if (req.method === 'POST') {
@@ -3969,18 +3934,6 @@ http.createServer(async (req, res) => {
               return;
             }
 
-            // Check if this websocket has Last.fm credentials (if so, ignore POST data)
-            const activeWs = wsConnections.get(activeWsId);
-            const hasLastfmCreds = activeWs && activeWs.ws && activeWs.ws._lastfm && 
-                                 activeWs.ws._lastfm.user && activeWs.ws._lastfm.apiKey;
-
-            if (hasLastfmCreds && !isExtensionMetadataPost) {
-              // User has Last.fm credentials, ignore POST metadata (extension posts always win)
-              res.writeHead(200, { 'Content-Type': 'application/json' });
-              res.end(JSON.stringify({ message: 'Last.fm credentials present, ignoring POST metadata' }));
-              return;
-            }
-
             // Create storage key: userId or userId:broadcasterName
             const userId = authUserId;
             const storageKey = broadcasterName && broadcasterName.trim() 
@@ -3990,11 +3943,13 @@ http.createServer(async (req, res) => {
             // Store native metadata with smart routing
             const existingIndex = nativeMetadataStore.findIndex(item => item.key === storageKey);
             const existingMeta = existingIndex >= 0 ? nativeMetadataStore[existingIndex].metadata : null;
+            const timeInfo = normalizeTimeInfo(postData.timeInfo);
             const metadata = {
               title: displayTitle,
               artist: displayArtist,
               albumArt: coalesceTrackAlbumArt(displayTitle, displayArtist, displayAlbumArt),
               timestamp: Date.now(),
+              ...(timeInfo ? { timeInfo } : {}),
               sourceSite: policySource || null,
               policyPending: policyDeferred && !policyMuted,
               ...(normalizedSourceLabel ? { sourceLabel: normalizedSourceLabel } : {}),
@@ -4099,7 +4054,7 @@ http.createServer(async (req, res) => {
               }
             }
 
-            const touchedRailIds = policyDeferred
+            const touchedRailIds = policyDeferred || unchanged
               ? new Set()
               : setRailPlaybackSnapshotsForUser(
                   userId,
@@ -4110,13 +4065,15 @@ http.createServer(async (req, res) => {
                   },
                   userWsId,
                 );
-            if (!policyDeferred) {
+            if (!policyDeferred && !unchanged) {
               for (const railId of touchedRailIds) {
                 invalidateRailPlayback(railId);
               }
             }
 
-            if (policyMuted && postsToMainStream) {
+            if (unchanged) {
+              // Position-only updates must not touch Discord presence or the song mirror.
+            } else if (policyMuted && postsToMainStream) {
               forceImmediateNowPlayingMetadata(
                 displayTitle,
                 displayArtist,
@@ -4180,46 +4137,6 @@ http.createServer(async (req, res) => {
         return;
       }
 
-      // Last.fm settings were removed; only credentials sent by a broadcaster can be used.
-      const DEFAULT_LF_USER = "";
-      const DEFAULT_LF_KEY = "";
-
-      // Choose candidate creds: query -> current WS override (if not known-bad) -> defaults
-      let user = userParam || null;
-      let apiKey = keyParam || null;
-      let usedOverride = false;
-      let hasValidWsOverride = false;
-
-      // Check if there's an active WebSocket with Last.fm credentials
-      if (currentLastfmOverride && currentLastfmOverride.user && currentLastfmOverride.apiKey && currentLastfmOverride.wsId === activeWsId) {
-        const h = hashLastfmCred(currentLastfmOverride.user, currentLastfmOverride.apiKey);
-        const cached = lastfmCredCache.get(h);
-        const isCachedBad = cached && cached.valid === false && (Date.now() - cached.ts) < LASTFM_CACHE_TTL_MS;
-        
-        // Mark as valid override if it exists and isn't cached as bad
-        hasValidWsOverride = true;
-        
-        if ((!user || !apiKey) && !isCachedBad) {
-          user = user || currentLastfmOverride.user;
-          apiKey = apiKey || currentLastfmOverride.apiKey;
-          usedOverride = true;
-        }
-      }
-
-      // Check if there's a valid active WebSocket with Last.fm credentials (even if cached as bad)
-      // This prevents metadata from being disabled when switching between connections
-      const activeWs = wsConnections.get(activeWsId);
-      const activeWsHasLastfm = activeWs && activeWs.ws && activeWs.ws._lastfm && activeWs.ws._lastfm.user && activeWs.ws._lastfm.apiKey;
-
-      // If currentLastfmOverride is for a different websocket but activeWS has Last.fm credentials, use those
-      if (!hasValidWsOverride && activeWsHasLastfm && (!user || !apiKey)) {
-        user = user || activeWs.ws._lastfm.user;
-        apiKey = apiKey || activeWs.ws._lastfm.apiKey;
-        usedOverride = true;
-        hasValidWsOverride = true;
-        console.log(`📡 Using active WS Last.fm credentials: user=${user} wsId=${activeWsId}`);
-      }
-
       // Native metadata from extension (active broadcaster rail)
       let nativeMetadata = getNativeMetadataForActiveRail();
       if (nativeMetadata && shouldHoldNowPlayingForPolicy()) {
@@ -4233,8 +4150,8 @@ http.createServer(async (req, res) => {
         );
       }
 
-      // If no Last.fm data AND no native metadata, treat as disabled (idle only)
-      if (!nativeMetadata && !user && !apiKey && !hasValidWsOverride && !activeWsHasLastfm) {
+      // No native metadata: treat as disabled (idle only)
+      if (!nativeMetadata) {
         if (broadcastStatus.active) {
           if (isActiveRelayContentPolicyMuted()) {
             res.writeHead(200, { "Content-Type": "application/json" });
@@ -4248,7 +4165,7 @@ http.createServer(async (req, res) => {
           }
           if (metaState.lastPayload && isStabilizedMetaForActiveRail()) {
             res.writeHead(200, { "Content-Type": "application/json" });
-            res.end(JSON.stringify(metaState.lastPayload));
+            res.end(JSON.stringify(applyTimeInfoToPayload(metaState.lastPayload)));
             return;
           }
 
@@ -4270,22 +4187,7 @@ http.createServer(async (req, res) => {
         return;
       }
 
-      user = user || DEFAULT_LF_USER;
-      apiKey = apiKey || DEFAULT_LF_KEY;
-
-      async function fetchLastfm(u, k) {
-        const LASTFM_URL = `https://ws.audioscrobbler.com/2.0/?method=user.getrecenttracks&user=${u}&api_key=${k}&format=json&limit=${limit}`;
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 4000); // Reduced timeout from 5000ms to 4000ms
-        const response = await fetch(LASTFM_URL, { signal: controller.signal });
-        clearTimeout(timeout);
-        if (!response.ok) return null;
-        const data = await response.json();
-        if (!data || data.error || !data.recenttracks) return null;
-        return data;
-      }
-
-      // Prefer fresh extension metadata over Last.fm when broadcasting from the extension
+      // Build the payload from the extension's native metadata
       let data = null;
       let usingNativeMetadata = false;
 
@@ -4306,34 +4208,19 @@ http.createServer(async (req, res) => {
             }]
           }
         };
-      } else if (user && apiKey && (hasValidWsOverride || activeWsHasLastfm)) {
-        // Try chosen creds; if chosen were override and fail, fall back to defaults
-        data = await fetchLastfm(user, apiKey);
-        if (!data && usedOverride) {
-          const h = hashLastfmCred(user, apiKey);
-          lastfmCredCache.set(h, { valid: false, ts: Date.now() });
-          try { saveLastfmCache(); } catch {}
-          user = DEFAULT_LF_USER;
-          apiKey = DEFAULT_LF_KEY;
-          data = await fetchLastfm(user, apiKey);
-        }
       }
 
       if (!data) {
-        // Serve last good payload if available; avoid regressing UI
+        // Serve the last good payload if available; avoid regressing the UI
         if (metaState.lastPayload && isStabilizedMetaForActiveRail()) {
-          console.log('📡 /api/lastfm fallback: returning last stabilized payload (fetch failed)');
+          console.log('📡 /api/metadata fallback: returning last stabilized payload');
           res.writeHead(200, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify(metaState.lastPayload));
+          res.end(JSON.stringify(applyTimeInfoToPayload(metaState.lastPayload)));
           return;
         }
         res.writeHead(500, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: "Failed to fetch Last.fm data" }));
+        res.end(JSON.stringify({ error: "Metadata unavailable" }));
         return;
-      }
-
-      if (!usingNativeMetadata) {
-        console.log("📡 /api/metadata using user=", user);
       }
 
       // Extract current track
@@ -4341,19 +4228,17 @@ http.createServer(async (req, res) => {
       let title = 'Unknown Title';
       let artist = 'Unknown Artist';
       let trackUrl = undefined;
-      let lastfmImages = [];
       if (track && track['@attr']?.nowplaying === 'true') {
         title = track.name || title;
         artist = (track.artist && (track.artist['#text'] || track.artist)) || artist;
         if (track.url) trackUrl = track.url;
-        if (Array.isArray(track.image)) lastfmImages = track.image;
       }
       // If no current track, serve last stabilized payload to avoid clearing UI unnecessarily
       if (!track || track['@attr']?.nowplaying !== 'true') {
         if (metaState.lastPayload && isStabilizedMetaForActiveRail()) {
-          console.log('📡 /api/lastfm: no nowplaying track; returning last stabilized payload');
+          console.log('📡 /api/metadata: no nowplaying track; returning last stabilized payload');
           res.writeHead(200, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify(metaState.lastPayload));
+          res.end(JSON.stringify(applyTimeInfoToPayload(metaState.lastPayload)));
           return;
         }
       }
@@ -4373,25 +4258,13 @@ http.createServer(async (req, res) => {
         }
       }
 
-      // Also check if we have a valid Last.fm image that's not a placeholder (immediate check)
-      if (!immediateArt && Array.isArray(lastfmImages) && lastfmImages.length) {
-        // Find the largest non-placeholder image without making external calls
-        for (let i = lastfmImages.length - 1; i >= 0; i--) {
-          const url = lastfmImages[i]?.['#text'];
-          if (url && !isLastfmPlaceholder(url)) {
-            immediateArt = url; // Use it immediately without validation call
-            break;
-          }
-        }
-      }
-
       if (!immediateArt) {
         immediateArt = fallbackAlbumArtUrl(title, artist);
       }
 
       logNativeMetadataOnce(
         `serve-art:${title}:${artist}`,
-        `📡 /api/metadata artwork selected for ${title} by ${artist}: ${describeAlbumArtForLog(immediateArt)} source=${usingNativeMetadata && nativeMetadata?.albumArt ? "extension" : immediateArt?.includes("/art/track") ? "procedural" : "cache-or-lastfm"}`,
+        `📡 /api/metadata artwork selected for ${title} by ${artist}: ${describeAlbumArtForLog(immediateArt)} source=${usingNativeMetadata && nativeMetadata?.albumArt ? "extension" : immediateArt?.includes("/art/track") ? "procedural" : "cache-or-musicbrainz"}`,
         { title, artist, albumArt: immediateArt },
       );
 
@@ -4420,6 +4293,8 @@ http.createServer(async (req, res) => {
       if (nativeSourceLabel) out.sourceLabel = nativeSourceLabel;
       if (trackLicenseType) out.licenseType = trackLicenseType;
       if (trackLicenseUrl) out.licenseUrl = trackLicenseUrl;
+      const nativeTimeInfo = usingNativeMetadata ? currentTrackTimeInfo() : null;
+      if (nativeTimeInfo) out.timeInfo = nativeTimeInfo;
 
       // Start background album art resolution (non-blocking)
       // This will improve the album art later if needed, but won't delay the response
@@ -4427,18 +4302,11 @@ http.createServer(async (req, res) => {
         const cacheKey = `${title}|||${artist}`;
         const cached = albumArtCache.get(cacheKey);
         
-        // Only resolve if not cached or Last.fm provided placeholder images
-        const hasPlaceholders = Array.isArray(lastfmImages) && lastfmImages.some(img => 
-          img?.['#text'] && isLastfmPlaceholder(img['#text'])
-        );
-        
-        // For native metadata, only resolve if no album art was provided and no usable cache exists
-        const shouldResolveArt = !usingNativeMetadata ? 
-          (!cached || hasPlaceholders) : 
-          (!cached?.url && (!nativeMetadata || !nativeMetadata.albumArt));
-        
+        // Only resolve when the extension sent no art and no usable cache exists
+        const shouldResolveArt = !cached?.url && (!nativeMetadata || !nativeMetadata.albumArt);
+
         if (shouldResolveArt) {
-          resolveAlbumArt(title, artist, lastfmImages).then(finalArt => {
+          resolveAlbumArt(title, artist).then(finalArt => {
             if (finalArt && finalArt !== immediateArt) {
               // Update the stable state with better album art if found
               const currentStable = metaState.lastStabilized;
@@ -4688,7 +4556,7 @@ http.createServer(async (req, res) => {
         const payload =
           metaState.lastPayload && isStabilizedMetaForActiveRail() ? metaState.lastPayload : out;
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify(payload));
+        res.end(JSON.stringify(applyTimeInfoToPayload(payload)));
         return;
       }
 
@@ -4700,7 +4568,7 @@ http.createServer(async (req, res) => {
       }
       if (metaState.lastPayload && isStabilizedMetaForActiveRail()) {
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify(metaState.lastPayload));
+        res.end(JSON.stringify(applyTimeInfoToPayload(metaState.lastPayload)));
         return;
       }
       // If no prior payload, commit current and return
@@ -4709,7 +4577,7 @@ http.createServer(async (req, res) => {
       res.end(JSON.stringify(out));
     } catch (err) {
       res.writeHead(500, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ error: "Failed to fetch Last.fm data", message: err.message }));
+      res.end(JSON.stringify({ error: "Failed to serve metadata", message: err.message }));
     }
     return;
   }
@@ -5306,19 +5174,6 @@ http.createServer(async (req, res) => {
       broadcastStatus.broadcasterUserId = info.userId;
       broadcastStatus.broadcasterDisplayName = info.displayName;
       publishBroadcastStatusChanged("switch");
-      // Update Last.fm override to target connection (or clear if none)
-      try {
-        const targetWs = info.ws;
-        if (targetWs && targetWs._lastfm && targetWs._lastfm.user && targetWs._lastfm.apiKey) {
-          currentLastfmOverride = { user: targetWs._lastfm.user, apiKey: targetWs._lastfm.apiKey, wsId: targetWsId };
-          const h = hashLastfmCred(currentLastfmOverride.user, currentLastfmOverride.apiKey);
-          // Reset validity for this pair to try once
-          lastfmCredCache.set(h, { valid: true, ts: Date.now() - LASTFM_CACHE_TTL_MS - 1 });
-          try { saveLastfmCache(); } catch {}
-        } else {
-          currentLastfmOverride = null;
-        }
-      } catch {}
       switchLiveBroadcaster(targetWsId);
       beginSwitchedBroadcastSession(targetWsId);
 
@@ -6769,7 +6624,7 @@ http.createServer(async (req, res) => {
   if (RADIO_DEV) {
     console.log(`🧪 Dev UI redirect: browser pages on :${WEB_PORT} → ${DEV_UI_ORIGIN}`);
   }
-  console.log(`📡 API endpoints: /api/broadcast-status, /api/lastfm, /api/messages, /api/search, /api/requests`);
+  console.log(`📡 API endpoints: /api/broadcast-status, /api/metadata, /api/messages, /api/search, /api/requests`);
   console.log(`🖼️ Cover art: /art/track (SVG)`);
   console.log(`📄 Static files: /, /index.html, /assets/*, /profile.webp`);
 });
@@ -7923,16 +7778,6 @@ relayWSS.on("connection", (ws, req) => {
           ensureBroadcasterRail(wsId);
           setLiveRail(wsId);
           try { debugLog('active_ws_set', { wsId: activeWsId, userId: broadcastStatus.broadcasterUserId }); } catch {}
-          // Update Last.fm override based on active WS
-          if (ws._lastfm && ws._lastfm.user && ws._lastfm.apiKey) {
-            currentLastfmOverride = { user: ws._lastfm.user, apiKey: ws._lastfm.apiKey, wsId: activeWsId };
-            try {
-              const h = hashLastfmCred(ws._lastfm.user, ws._lastfm.apiKey);
-              lastfmCredCache.set(h, { valid: true, ts: Date.now() - LASTFM_CACHE_TTL_MS - 1 });
-            } catch {}
-          } else {
-            currentLastfmOverride = null;
-          }
         }
 
         logRelayConnectSummary({
@@ -7941,7 +7786,6 @@ relayWSS.on("connection", (ws, req) => {
           userId: String(valid.userId),
           displayName,
           broadcastName,
-          hasLastfm: !!(ws._lastfm?.user && ws._lastfm?.apiKey),
           becameActive,
         });
         try { debugLog('ws_registered', { wsId, userId: String(valid.userId), displayName, becameActive }); } catch {}
@@ -7990,33 +7834,11 @@ relayWSS.on("connection", (ws, req) => {
 
   // --- FFmpeg event handling will be attached after ffmpeg is spawned ---
 
-  // Capture Last.fm params from initial request URL for this connection
+  // Relay query params (broadcast_name is parsed above)
   try {
-    // req.url may be something like "/?token=...&lastfm_user=...&lastfm_key=..."
     const url = new URL(req.url.startsWith('ws') ? req.url : `ws://${req.headers.host}${req.url}`);
-    const lfUser = url.searchParams.get('lastfm_user');
-    const lfKey = url.searchParams.get('lastfm_key');
-    const bcastName = url.searchParams.get('broadcast_name');
     const qToken = url.searchParams.get('token');
-    try { if (ws._wsId) debugLog('ws_query', { wsId: ws._wsId, tokenPresent: !!qToken, hasLastfm: !!(lfUser && lfKey) }); } catch {}
-    try {
-      console.log(`🔍 WS query: lastfm=${lfUser ? "yes" : "no"} broadcast_name=${bcastName ? "(present)" : "—"}`);
-    } catch (e) { try { debugLog('ws_lastfm_parse_error', { message: e?.message || String(e) }); } catch {} }
-    if (lfUser && lfKey) {
-      const userDec = decodeURIComponent(lfUser);
-      const keyDec = decodeURIComponent(lfKey);
-      ws._lastfm = { user: userDec, apiKey: keyDec };
-      const maskedKey = keyDec && keyDec.length > 8 ? `${keyDec.slice(0,4)}...${keyDec.slice(-4)}` : '****';
-      console.log(`🎛️ Last.fm WS override: user=${userDec} key=${maskedKey}`);
-      // Set current override and reset validity cache for new creds
-      const h = hashLastfmCred(userDec, keyDec);
-      // Only adopt immediately if this WS is the active one; otherwise wait for switch
-      if (activeWsId && ws._wsId && ws._wsId === activeWsId) {
-        currentLastfmOverride = { user: userDec, apiKey: keyDec, wsId: ws._wsId };
-      }
-      currentLastfmHash = h;
-    }
-    // Broadcast name already parsed earlier, no need to parse again
+    try { if (ws._wsId) debugLog('ws_query', { wsId: ws._wsId, tokenPresent: !!qToken }); } catch {}
   } catch (e) { try { debugLog('ws_query_parse_error', { message: e?.message || String(e) }); } catch {} }
 
   ws.on("message", data => {
@@ -8158,16 +7980,6 @@ relayWSS.on("connection", (ws, req) => {
           broadcastStatus.broadcasterDisplayName = info.displayName;
           publishBroadcastStatusChanged("auto-promote");
           try { debugLog('active_ws_promoted_on_close', { wsId: activeWsId, userId: info.userId }); } catch {}
-          try {
-            const promotedWs = info.ws;
-            if (promotedWs && promotedWs._lastfm && promotedWs._lastfm.user && promotedWs._lastfm.apiKey) {
-              currentLastfmOverride = { user: promotedWs._lastfm.user, apiKey: promotedWs._lastfm.apiKey, wsId: activeWsId };
-              const h = hashLastfmCred(promotedWs._lastfm.user, promotedWs._lastfm.apiKey);
-              lastfmCredCache.set(h, { valid: true, ts: Date.now() - LASTFM_CACHE_TTL_MS - 1 });
-            } else {
-              currentLastfmOverride = null;
-            }
-          } catch {}
           console.log(`🟢 Auto-promoted active WS: wsId=${activeWsId}`);
           resetLiveSilenceState();
           switchLiveBroadcaster(activeWsId);
@@ -8177,7 +7989,6 @@ relayWSS.on("connection", (ws, req) => {
         if (!promotedWsId) {
           stopFfmpeg('active ws closed');
           activeWsId = null;
-          currentLastfmOverride = null;
           broadcastStatus.broadcasterUserId = null;
           broadcastStatus.broadcasterDisplayName = null;
           publishBroadcastStatusChanged("broadcaster-cleared");
