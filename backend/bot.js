@@ -81,7 +81,7 @@ import {
   touchDiscordBotPresence,
   touchRelayPresence,
 } from "./src/presence/sitePresence.js";
-import { getLastfmApiKey, getIntegrationsConfig, isAllowedGifUrl } from "./src/settings/integrations.js";
+import { getIntegrationsConfig, isAllowedGifUrl } from "./src/settings/integrations.js";
 import { isPrivateNetworkRemote, safeResolveUnderRoot } from "./src/security/network.js";
 import { consumeRateLimit, clientIp } from "./src/security/rateLimit.js";
 import { icecastStatusHeaders, staticFileHeaders } from "./src/security/httpHeaders.js";
@@ -4180,8 +4180,9 @@ http.createServer(async (req, res) => {
         return;
       }
 
-      const DEFAULT_LF_USER = getIntegrationsConfig(config).lastfmDefaultUser;
-      const DEFAULT_LF_KEY = getLastfmApiKey(config);
+      // Last.fm settings were removed; only credentials sent by a broadcaster can be used.
+      const DEFAULT_LF_USER = "";
+      const DEFAULT_LF_KEY = "";
 
       // Choose candidate creds: query -> current WS override (if not known-bad) -> defaults
       let user = userParam || null;

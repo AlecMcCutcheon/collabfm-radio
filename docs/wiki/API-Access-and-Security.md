@@ -23,7 +23,7 @@ Without a session cookie or share token, these return **401 Unauthorized**:
 - Song search (`/api/search`)
 - Chat, requests, party effects, presence, avatars, album art URLs
 
-This is intentional: it reduces abuse (e.g. burning your Last.fm quota) and matches the “invited listeners” model.
+This is intentional: it reduces abuse and matches the “invited listeners” model.
 
 ## Guests and share links
 

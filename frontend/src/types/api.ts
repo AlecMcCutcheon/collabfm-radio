@@ -622,10 +622,7 @@ export interface ChatTyper {
 }
 
 export interface IntegrationsSettings {
-  lastfmApiKey: string;
-  lastfmDefaultUser: string;
   giphyApiKey: string;
-  lastfmConfigured?: boolean;
   giphyConfigured?: boolean;
   turnstileSiteKey?: string;
   turnstileSecretKey?: string;

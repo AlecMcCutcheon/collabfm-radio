@@ -156,8 +156,9 @@ See [Content Policy](./Content-Policy.md) for full detail.
 
 **Integrations**
 
-- **Last.fm API key** + default user — song search and metadata.
 - **Giphy API key** — GIF button in chat.
+
+Song search uses Deezer and needs no key.
 
 **Branding**
 

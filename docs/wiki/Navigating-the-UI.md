@@ -74,7 +74,7 @@ You must be logged in with the **Admin** role. Other users do not see **Admin se
 
 ### Top-left (broadcasters only)
 
-- **Search icon** — song search and request queue (when Last.fm is configured and someone is live).
+- **Search icon** — song search and request queue (when someone is live).
 - **Microphone icon** — **Go live** / **On air — manage broadcast** (opens the broadcast source modal).
 
 ### Top-right

@@ -139,8 +139,6 @@ export function AdminPage() {
   const [visualizerDragOver, setVisualizerDragOver] = useState(false);
   const [brandingBusy, setBrandingBusy] = useState(false);
   const [integrations, setIntegrations] = useState<IntegrationsSettings>({
-    lastfmApiKey: "",
-    lastfmDefaultUser: "",
     giphyApiKey: "",
   });
   const [integrationsBusy, setIntegrationsBusy] = useState(false);
@@ -1591,27 +1589,8 @@ export function AdminPage() {
 
             <AdminSection
               title="Integrations"
-              description="API keys for song search/requests (Last.fm) and chat GIFs (Giphy). Keys are stored in the database, not in config files."
+              description="API key for the chat GIF picker (Giphy). Keys are stored in the database, not in config files."
             >
-              <AdminField
-                label="Last.fm API key"
-                hint="Required for Search & Request. Get one at last.fm/api/account/create."
-              >
-                <AdminInput
-                  type="password"
-                  className="font-mono text-xs"
-                  value={integrations.lastfmApiKey}
-                  onChange={(e) => setIntegrations({ ...integrations, lastfmApiKey: e.target.value })}
-                  placeholder={integrations.lastfmConfigured ? "********" : "Paste Last.fm API key"}
-                />
-              </AdminField>
-              <AdminField label="Last.fm default user" hint="Fallback scrobbler username for now-playing metadata.">
-                <AdminInput
-                  value={integrations.lastfmDefaultUser}
-                  onChange={(e) => setIntegrations({ ...integrations, lastfmDefaultUser: e.target.value })}
-                  placeholder="Last.fm username"
-                />
-              </AdminField>
               <AdminField
                 label="Giphy API key"
                 hint="Required for chat GIF picker. Get one at developers.giphy.com/dashboard."

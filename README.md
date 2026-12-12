@@ -412,7 +412,7 @@ Details: [Discord Voice Bot Setup](docs/wiki/Discord-Voice-Bot-Setup.md).
 | **OIDC** | SSO provider, **hybrid accounts**, **provider admin API token**, group → role mapping |
 | **Radio** | Max stage users (default 7, max 9), log retention, PCM/discord buffer tuning |
 | **Security** | **Require 2FA** (off by default), **require local password for SSO users**, Turnstile, **content policy** |
-| **System** | Guest XP rules, Last.fm/Giphy, **branding** (incl. branded 2FA), container updates |
+| **System** | Guest XP rules, Giphy, **branding** (incl. branded 2FA), container updates |
 
 Details: [Admin Panel wiki](docs/wiki/Admin-Panel.md), [Account Security & Studio](docs/wiki/Account-Security-and-Studio.md).
 
