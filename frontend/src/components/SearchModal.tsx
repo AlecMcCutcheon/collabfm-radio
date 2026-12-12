@@ -507,7 +507,7 @@ export function SearchModal({ open, onClose, guest }: SearchModalProps) {
 
                           className="absolute inset-0 flex items-center justify-center bg-black/60 opacity-0 group-hover:opacity-100 transition-opacity rounded"
 
-                          title="View on Last.fm"
+                          title="Open track page"
 
                         >
 

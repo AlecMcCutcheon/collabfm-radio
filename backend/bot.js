@@ -1806,119 +1806,6 @@ function isLooseSongMatch(reqTitle, reqArtist, curTitle, curArtist) {
   return containsEitherWay(rt, ct) && containsEitherWay(ra, ca);
 }
 
-// Send request DM to host with voting info
-async function sendRequestDM(request, songKey) {
-  try {
-    // Find a member with admin role to DM
-    const guild = client.guilds.cache.get(GUILD_ID);
-    if (!guild) return;
-    const members = await guild.members.fetch();
-    const hostMember = members.find(m => m.roles?.cache?.has(ROLE_CONFIG.ADMIN_ROLE_ID));
-    if (!hostMember) return;
-    const user = await client.users.fetch(hostMember.id);
-    
-    const votePercentage = calculateVotePercentage(request);
-    const upvotes = request.votes.filter(v => v.vote === 1).length;
-    const downvotes = request.votes.filter(v => v.vote === -1).length;
-    
-    const embed = {
-      title: '🎵 Song Request',
-      description: `**${request.title}**\nby ${request.artist}`,
-      url: request.url,
-      color: 0x1DB954,
-      fields: [
-        {
-          name: '📊 Voting',
-          value: `👍 ${upvotes}  👎 ${downvotes}  (${votePercentage}% approval)`,
-          inline: false
-        }
-      ],
-      footer: { text: `Request ID: ${songKey}` }
-    };
-    
-    const message = await user.send({
-      embeds: [embed],
-      components: [{
-        type: 1,
-        components: [
-          {
-            type: 2,
-            style: 3,
-            label: 'Approve',
-            custom_id: `approve_${songKey}`
-          },
-          {
-            type: 2,
-            style: 4,
-            label: 'Deny',
-            custom_id: `deny_${songKey}`
-          }
-        ]
-      }]
-    });
-    
-    request.dmMessageId = message.id;
-  } catch (error) {
-    console.error('[Request] Failed to send DM:', error.message);
-  }
-}
-
-// Update request DM with new voting info
-async function updateRequestDM(request, songKey) {
-  try {
-    if (!request.dmMessageId) return;
-    
-    const guild = client.guilds.cache.get(GUILD_ID);
-    if (!guild) return;
-    const members = await guild.members.fetch();
-    const hostMember = members.find(m => m.roles?.cache?.has(ROLE_CONFIG.ADMIN_ROLE_ID));
-    if (!hostMember) return;
-    const user = await client.users.fetch(hostMember.id);
-    const dmChannel = user.dmChannel || await user.createDM();
-    const message = await dmChannel.messages.fetch(request.dmMessageId);
-    
-    const votePercentage = calculateVotePercentage(request);
-    const upvotes = request.votes.filter(v => v.vote === 1).length;
-    const downvotes = request.votes.filter(v => v.vote === -1).length;
-    
-    const embed = {
-      title: '🎵 Song Request',
-      description: `**${request.title}**\nby ${request.artist}`,
-      url: request.url,
-      color: 0x1DB954,
-      fields: [
-        {
-          name: '📊 Voting',
-          value: `👍 ${upvotes}  👎 ${downvotes}  (${votePercentage}% approval)`,
-          inline: false
-        }
-      ],
-      footer: { text: `Request ID: ${songKey}` }
-    };
-    
-    await message.edit({ embeds: [embed] });
-  } catch (error) {
-    console.error('[Request] Failed to update DM:', error.message);
-  }
-}
-
-// Delete request DM
-async function deleteRequestDM(messageId) {
-  try {
-    const guild = client.guilds.cache.get(GUILD_ID);
-    if (!guild) return;
-    const members = await guild.members.fetch();
-    const hostMember = members.find(m => m.roles?.cache?.has(ROLE_CONFIG.ADMIN_ROLE_ID));
-    if (!hostMember) return;
-    const user = await client.users.fetch(hostMember.id);
-    const dmChannel = user.dmChannel || await user.createDM();
-    const message = await dmChannel.messages.fetch(messageId);
-    await message.delete();
-  } catch (error) {
-    // Message already deleted
-  }
-}
-
 // Clean up song info messages older than 24 hours
 async function cleanupOldSongInfo() {
   if (!SYNC_ENABLED) return;
@@ -2502,9 +2389,9 @@ const WEB_PORT = config.server.webPort;
 // Broadcast status HTTP API
 // In-memory message store (kept at top-level so it persists between requests)
 let messages = [];
-let requests = {}; // { "songKey": { title, artist, url, votes: [{ ipHash, host, discord, vote: 1/-1 }], status: "requested"/"approved"/"denied"/"playing", requestedAt, dmMessageId } }
+let requests = {}; // { "songKey": { title, artist, url, votes: [{ ipHash, host, discord, vote: 1/-1 }], status: "requested"/"approved"/"denied"/"playing", requestedAt } }
 let requestRateLimits = {}; // { "userId|||host": timestamp }
-let lastfmSearchCache = {}; // { "query": { results: [...], timestamp } }
+let songSearchCache = {}; // { "query": { results: [...], total, timestamp } }
 let albumArtCache = new Map(); // "title|||artist" -> { url: string, timestamp: number }
 const ALBUM_ART_CACHE_TTL_MS = config.limits?.albumArtCacheTtlMs ?? 300_000;
 
@@ -5480,56 +5367,78 @@ http.createServer(async (req, res) => {
         return;
       }
 
-      const lastfmApiKey = getLastfmApiKey(config);
-      if (!lastfmApiKey) {
-        res.writeHead(503);
-        res.end(JSON.stringify({ error: "Last.fm API key not configured. Add it in Admin → System → Integrations." }));
-        return;
-      }
-      
-      // Build Last.fm query
-      let query = `track=${encodeURIComponent(track)}`;
-      if (artist) query += `&artist=${encodeURIComponent(artist)}`;
-      
-      // Cache key
-      const cacheKey = `${track || ''}|||${artist || ''}`;
-      
-      // Check cache (5 min expiry)
-      if (lastfmSearchCache[cacheKey] && Date.now() - lastfmSearchCache[cacheKey].timestamp < 300000) {
-        const cached = lastfmSearchCache[cacheKey];
-        const start = (page - 1) * 50;
-        const end = start + 50;
-        const pageResults = cached.results.slice(start, end);
-        
+      // Deezer public search: free and works without an API key.
+      const perPage = 50;
+      const start = (page - 1) * perPage;
+      const cacheKey = `${track.toLowerCase()}|||${artist ? artist.toLowerCase() : ""}`;
+
+      const toResult = (item) => ({
+        name: item.title_short || item.title || "Unknown Title",
+        artist: item.artist?.name || "Unknown Artist",
+        url: typeof item.link === "string" ? item.link : undefined,
+        image: [
+          { size: "small", "#text": item.album?.cover_small || "" },
+          { size: "medium", "#text": item.album?.cover_medium || "" },
+          { size: "large", "#text": item.album?.cover_big || "" },
+          { size: "extralarge", "#text": item.album?.cover_xl || "" },
+        ],
+      });
+
+      const cached = songSearchCache[cacheKey];
+      if (page === 1 && cached && Date.now() - cached.timestamp < 300000) {
         res.writeHead(200);
-        res.end(JSON.stringify({ results: pageResults, total: cached.results.length, page }));
+        res.end(JSON.stringify({ results: cached.results, total: cached.total, page }));
         return;
       }
-      
-      // Fetch from Last.fm (500 results)
-      const lastfmUrl = `https://ws.audioscrobbler.com/2.0/?method=track.search&${query}&limit=500&api_key=${lastfmApiKey}&format=json`;
-      
+
+      // Deezer's advanced "track:" / "artist:" syntax returns nothing, so join the words.
+      const query = artist ? `${track} ${artist}` : track;
+      const searchUrl = `https://api.deezer.com/search?q=${encodeURIComponent(query)}&limit=${perPage}&index=${start}`;
+
       try {
-        const lastfmResponse = await fetch(lastfmUrl);
-        const data = await lastfmResponse.json();
-        
-        const results = data.results?.trackmatches?.track || [];
-        const resultsArray = Array.isArray(results) ? results : [results];
-        
-        // Cache results
-        lastfmSearchCache[cacheKey] = { results: resultsArray, timestamp: Date.now() };
-        
-        // Return first page
-        const start = (page - 1) * 50;
-        const end = start + 50;
-        const pageResults = resultsArray.slice(start, end);
-        
+        const searchResponse = await fetch(searchUrl, {
+          headers: { "User-Agent": "CollabFM/1.0 (+song search)" },
+        });
+        if (!searchResponse.ok) {
+          res.writeHead(502);
+          res.end(JSON.stringify({ error: `Song search failed (${searchResponse.status})` }));
+          return;
+        }
+        const data = await searchResponse.json();
+        if (data && data.error) {
+          const reason = data.error.message || data.error.type || "unknown error";
+          console.error("[Search] Deezer error:", reason);
+          res.writeHead(502);
+          res.end(JSON.stringify({ error: `Song search failed: ${reason}` }));
+          return;
+        }
+
+        const seen = new Set();
+        const resultsArray = (Array.isArray(data?.data) ? data.data : [])
+          .map(toResult)
+          .filter((item) => {
+            const key = `${item.name.toLowerCase()}|||${item.artist.toLowerCase()}`;
+            if (seen.has(key)) return false;
+            seen.add(key);
+            return true;
+          });
+        const total = Number(data?.total) || start + resultsArray.length;
+
+        if (page === 1) {
+          songSearchCache[cacheKey] = {
+            results: resultsArray,
+            total: Math.min(total, 500),
+            timestamp: Date.now(),
+          };
+        }
+
         res.writeHead(200);
-        res.end(JSON.stringify({ results: pageResults, total: resultsArray.length, page }));
+        res.end(JSON.stringify({ results: resultsArray, total, page }));
         return;
       } catch (error) {
-        res.writeHead(500);
-        res.end(JSON.stringify({ error: "Failed to fetch from Last.fm" }));
+        console.error("[Search] Song search request failed:", error.message);
+        res.writeHead(502);
+        res.end(JSON.stringify({ error: "Song search is not reachable right now" }));
         return;
       }
     }
@@ -5825,13 +5734,10 @@ http.createServer(async (req, res) => {
                   votes: [],
                   status: 'requested',
                   requestedAt: Date.now(),
-                  dmMessageId: null,
                   requesterUserId: userId,
                 };
-                await sendRequestDM(requests[songKey], songKey);
               }
               requests[songKey].votes.push({ userId, host: false, vote: 1 });
-              await updateRequestDM(requests[songKey], songKey);
               const msgId = Date.now().toString() + Math.random().toString(36).slice(2, 9);
               messages.push({
                 id: msgId,
@@ -5884,7 +5790,6 @@ http.createServer(async (req, res) => {
               } else {
                 requests[songKey].votes.push({ userId, host: false, vote });
               }
-              await updateRequestDM(requests[songKey], songKey);
               publishChatChanged("request");
               res.writeHead(200);
               res.end(JSON.stringify({ success: true, songKey, status: requests[songKey].status }));
@@ -6035,19 +5940,14 @@ http.createServer(async (req, res) => {
                   votes: [],
                   status: 'requested',
                   requestedAt: Date.now(),
-                  dmMessageId: null,
                   requesterUserId: userId,
                 };
                 
-                // Send DM to host
-                await sendRequestDM(requests[songKey], songKey);
               }
               
               // Add user's vote (default +1 for requester)
               requests[songKey].votes.push({ userId, host: isHost, vote: 1 });
               
-              // Update DM with new vote count
-              await updateRequestDM(requests[songKey], songKey);
               
               // Create request message
               const msgId = Date.now().toString() + Math.random().toString(36).slice(2, 9);
@@ -6098,8 +5998,6 @@ http.createServer(async (req, res) => {
                 requests[songKey].votes.push({ userId, host: isHost, vote });
               }
               
-              // Update DM with new vote count
-              await updateRequestDM(requests[songKey], songKey);
               publishChatChanged("request");
               
               res.writeHead(200);
@@ -6125,10 +6023,6 @@ http.createServer(async (req, res) => {
                 return;
               }
               
-              // Delete Discord DM if exists
-              if (requests[songKey]?.dmMessageId) {
-                await deleteRequestDM(requests[songKey].dmMessageId);
-              }
               
               // Delete from requests
               delete requests[songKey];
@@ -6304,10 +6198,6 @@ http.createServer(async (req, res) => {
                     if (requests[songKey]) {
                       console.log(`[Request] Deleting request via message deletion: ${title} by ${artist}`);
                       
-                      // Delete Discord DM if exists
-                      if (requests[songKey].dmMessageId) {
-                        await deleteRequestDM(requests[songKey].dmMessageId);
-                      }
                       
                       // Remove from requests
                       delete requests[songKey];
@@ -6332,12 +6222,6 @@ http.createServer(async (req, res) => {
                 return;
               }
               
-              // Clear all request-related Discord DMs
-              for (const [songKey, request] of Object.entries(requests)) {
-                if (request.dmMessageId) {
-                  await deleteRequestDM(request.dmMessageId);
-                }
-              }
               
               // Clear all requests
               requests = {};
@@ -8500,8 +8384,6 @@ async function handleReactionChange(reaction, user, isAdd) {
       const idx = arr.findIndex(v => v.userId === userId && v.host === isHost);
       if (idx !== -1) arr.splice(idx, 1);
     }
-    // Update DM
-    await updateRequestDM(requests[songKey], songKey);
     // Update the embed in place
     try {
       const channel = await client.channels.fetch(SYNC_CHANNEL_ID);

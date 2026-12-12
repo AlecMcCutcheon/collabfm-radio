@@ -22,7 +22,7 @@ export function getBrandingSettings() {
       getSetting("branding.hideDeveloperAboutMessage", false) === true,
     branded2fa: getSetting("branding.branded2fa", false) === true,
     features: {
-      songSearch: !!integrations.lastfmApiKey,
+      songSearch: true,
       chatGifs: !!integrations.giphyApiKey,
     },
   };
