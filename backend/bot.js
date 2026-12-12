@@ -4416,14 +4416,14 @@ http.createServer(async (req, res) => {
       if (firstEmission) {
         commitNow();
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify(out));
+        res.end(JSON.stringify(applyTimeInfoToPayload(out)));
         return;
       }
 
       if (nativeArtUpgrade) {
         commitNow();
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify(out));
+        res.end(JSON.stringify(applyTimeInfoToPayload(out)));
         return;
       }
 
@@ -4445,14 +4445,14 @@ http.createServer(async (req, res) => {
       if (nativeLicenseUpgrade) {
         commitNow();
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify(out));
+        res.end(JSON.stringify(applyTimeInfoToPayload(out)));
         return;
       }
 
       if (usingNativeMetadata && title === CONTENT_POLICY_MUTED_TITLE) {
         commitNow();
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify(out));
+        res.end(JSON.stringify(applyTimeInfoToPayload(out)));
         return;
       }
 
@@ -4465,7 +4465,7 @@ http.createServer(async (req, res) => {
       if (leavingPolicyMute) {
         commitNow();
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify(out));
+        res.end(JSON.stringify(applyTimeInfoToPayload(out)));
         return;
       }
 
@@ -4574,7 +4574,7 @@ http.createServer(async (req, res) => {
       // If no prior payload, commit current and return
       commitNow();
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify(out));
+      res.end(JSON.stringify(applyTimeInfoToPayload(out)));
     } catch (err) {
       res.writeHead(500, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ error: "Failed to serve metadata", message: err.message }));
