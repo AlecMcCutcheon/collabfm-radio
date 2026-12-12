@@ -3685,19 +3685,46 @@ http.createServer(async (req, res) => {
   }
   const metaState = globalThis.__metaState;
 
-  function currentTrackTimeInfo() {
-    const native = getNativeMetadataForActiveRail();
-    const timeInfo = native?.timeInfo;
-    if (!timeInfo) return null;
-    const positionMs = Number(timeInfo.positionMs);
-    const durationMs = Number(timeInfo.durationMs);
-    if (!Number.isFinite(positionMs) || !Number.isFinite(durationMs) || durationMs <= 0) return null;
-    return {
-      positionMs: Math.max(0, Math.min(Math.round(positionMs), Math.round(durationMs))),
-      durationMs: Math.round(durationMs),
-      playing: timeInfo.playing === true,
-      at: Number(timeInfo.at) || Date.now(),
-    };
+  /**
+   * Stored metadata records that can own the position for the active rail. The
+   * display object can be a playback snapshot or a stabilized copy without a
+   * position, so read the stored records themselves.
+   */
+  function timeInfoCandidateStores() {
+    const list = [];
+    try {
+      const ctx = resolveBroadcasterRailContext();
+      const wsId = ctx?.wsId;
+      if (wsId) {
+        const byRail = getStoredNativeMetadataByKey(nativeMetadataRailKey(wsId));
+        if (byRail) list.push(byRail);
+      }
+      if (ctx?.userId) {
+        const byUser = getStoredNativeMetadataForUser(String(ctx.userId));
+        if (byUser) list.push(byUser);
+      }
+    } catch {}
+    return list;
+  }
+
+  /** Freshest stored position for a track, or null. */
+  function currentTrackTimeInfo(title = null, artist = null) {
+    for (const stored of timeInfoCandidateStores()) {
+      const timeInfo = stored?.timeInfo;
+      if (!timeInfo) continue;
+      if (title && !sameTrackName(stored.title, title)) continue;
+      if (artist && !sameTrackName(stored.artist, artist)) continue;
+      const positionMs = Number(timeInfo.positionMs);
+      const durationMs = Number(timeInfo.durationMs);
+      if (!Number.isFinite(positionMs) || !Number.isFinite(durationMs) || durationMs <= 0) continue;
+      return {
+        positionMs: Math.max(0, Math.min(Math.round(positionMs), Math.round(durationMs))),
+        durationMs: Math.round(durationMs),
+        playing: timeInfo.playing === true,
+        at: Number(timeInfo.at) || Date.now(),
+      };
+    }
+    return null;
   }
 
   /**
@@ -3711,11 +3738,8 @@ http.createServer(async (req, res) => {
 
   function applyTimeInfoToPayload(payload) {
     if (!payload || typeof payload !== "object") return payload;
-    const native = getNativeMetadataForActiveRail();
-    const timeInfo = currentTrackTimeInfo();
-    const sameTrack =
-      !!native && sameTrackName(payload.title, native.title) && sameTrackName(payload.artist, native.artist);
-    if (timeInfo && sameTrack) {
+    const timeInfo = currentTrackTimeInfo(payload.title, payload.artist);
+    if (timeInfo) {
       payload.timeInfo = timeInfo;
       logNativeMetadataOnce(
         `serve-time:${payload.title}:${payload.artist}`,
@@ -3723,14 +3747,12 @@ http.createServer(async (req, res) => {
         payload,
       );
     } else {
-      if (timeInfo && !sameTrack) {
-        logNativeMetadataOnce(
-          `serve-time-mismatch:${payload.title}:${payload.artist}`,
-          `📡 /api/metadata has time-info but the reply names a different track (${payload.title} by ${payload.artist})`,
-          payload,
-        );
-      }
       delete payload.timeInfo;
+      logNativeMetadataOnce(
+        `serve-time-none:${payload.title}:${payload.artist}`,
+        `📡 /api/metadata has no stored time-info for ${payload.title} by ${payload.artist}`,
+        payload,
+      );
     }
     return payload;
   }
@@ -4310,7 +4332,7 @@ http.createServer(async (req, res) => {
       if (nativeSourceLabel) out.sourceLabel = nativeSourceLabel;
       if (trackLicenseType) out.licenseType = trackLicenseType;
       if (trackLicenseUrl) out.licenseUrl = trackLicenseUrl;
-      const nativeTimeInfo = usingNativeMetadata ? currentTrackTimeInfo() : null;
+      const nativeTimeInfo = usingNativeMetadata ? currentTrackTimeInfo(title, artist) : null;
       if (nativeTimeInfo) out.timeInfo = nativeTimeInfo;
 
       // Start background album art resolution (non-blocking)
