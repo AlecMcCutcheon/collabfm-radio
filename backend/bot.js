@@ -3705,16 +3705,33 @@ http.createServer(async (req, res) => {
    * A cached payload can still describe the previous track during the swap delay, so the
    * position is only attached when the payload names the track the position belongs to.
    */
+  function sameTrackName(a, b) {
+    return String(a || "").trim().toLowerCase() === String(b || "").trim().toLowerCase();
+  }
+
   function applyTimeInfoToPayload(payload) {
     if (!payload || typeof payload !== "object") return payload;
     const native = getNativeMetadataForActiveRail();
     const timeInfo = currentTrackTimeInfo();
     const sameTrack =
-      !!native &&
-      String(payload.title || "") === String(native.title || "") &&
-      String(payload.artist || "") === String(native.artist || "");
-    if (timeInfo && sameTrack) payload.timeInfo = timeInfo;
-    else delete payload.timeInfo;
+      !!native && sameTrackName(payload.title, native.title) && sameTrackName(payload.artist, native.artist);
+    if (timeInfo && sameTrack) {
+      payload.timeInfo = timeInfo;
+      logNativeMetadataOnce(
+        `serve-time:${payload.title}:${payload.artist}`,
+        `📡 /api/metadata time-info: ${Math.round(timeInfo.positionMs / 1000)}s / ${Math.round(timeInfo.durationMs / 1000)}s${timeInfo.playing ? "" : " (paused)"}`,
+        payload,
+      );
+    } else {
+      if (timeInfo && !sameTrack) {
+        logNativeMetadataOnce(
+          `serve-time-mismatch:${payload.title}:${payload.artist}`,
+          `📡 /api/metadata has time-info but the reply names a different track (${payload.title} by ${payload.artist})`,
+          payload,
+        );
+      }
+      delete payload.timeInfo;
+    }
     return payload;
   }
 
@@ -3998,7 +4015,7 @@ http.createServer(async (req, res) => {
             if (!unchanged) {
               logMetadataPostOutcome(
                 "stored",
-                `user=${userId} key=${storageKey} track="${displayTitle}" / "${displayArtist}" ${describeAlbumArtForLog(metadata.albumArt)}${userWsId ? ` ws=${userWsId}` : " (relay pending)"}${policyDeferred ? " (policy-pending)" : ""}${policyMuted ? " (policy-muted)" : ""}`,
+                `user=${userId} key=${storageKey} track="${displayTitle}" / "${displayArtist}" ${describeAlbumArtForLog(metadata.albumArt)}${userWsId ? ` ws=${userWsId}` : " (relay pending)"}${policyDeferred ? " (policy-pending)" : ""}${policyMuted ? " (policy-muted)" : ""}${timeInfo ? ` pos=${Math.round(timeInfo.positionMs / 1000)}s/${Math.round(timeInfo.durationMs / 1000)}s${timeInfo.playing ? "" : " paused"}` : " pos=none"}`,
               );
               logNativeMetadataOnce(
                 storageKey,
