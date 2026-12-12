@@ -296,6 +296,7 @@ export interface LimitsSettings {
 export interface AudioPipelineSettings {
   discordBufferFrames: number;
   discordRelayBufferMs: number;
+  timeInfoOffsetMs: number;
   pcmMaxBufferMs: number;
   pcmMinBufferMs: number;
   silenceDebounceChunks: number;

@@ -3759,7 +3759,7 @@ http.createServer(async (req, res) => {
   }
 
   /** Freshest stored position for a track, or null. */
-  function currentTrackTimeInfo(title = null, artist = null) {
+  function readTrackTimeInfo(title = null, artist = null) {
     const remembered = readRememberedTrackTimeInfo(title, artist);
     if (remembered) return remembered;
     for (const stored of timeInfoCandidateStores()) {
@@ -3778,6 +3778,29 @@ http.createServer(async (req, res) => {
       };
     }
     return null;
+  }
+
+  /**
+   * Hold the position back by the admin offset so it matches what listeners
+   * hear, not what the player shows. Never below zero, never past the end.
+   */
+  function currentTrackTimeInfo(title = null, artist = null) {
+    const timeInfo = readTrackTimeInfo(title, artist);
+    if (!timeInfo) return null;
+    let offsetMs = 0;
+    try {
+      offsetMs = Number(getAudioSettings().timeInfoOffsetMs) || 0;
+    } catch {}
+    if (offsetMs <= 0) return timeInfo;
+    // Near the end the player is about to switch tracks, so show the end instead
+    // of a position that stops short of it.
+    const nearEnd = timeInfo.positionMs >= timeInfo.durationMs - 250;
+    return {
+      ...timeInfo,
+      positionMs: nearEnd
+        ? timeInfo.durationMs
+        : Math.max(0, Math.min(timeInfo.positionMs - offsetMs, timeInfo.durationMs)),
+    };
   }
 
   /**

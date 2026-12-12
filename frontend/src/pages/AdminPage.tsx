@@ -43,6 +43,7 @@ const MAX_STAGE_USERS = 9;
 const DEFAULT_AUDIO: AudioPipelineSettings = {
   discordBufferFrames: 100,
   discordRelayBufferMs: 3000,
+  timeInfoOffsetMs: 2500,
   pcmMaxBufferMs: 4500,
   pcmMinBufferMs: 1500,
   silenceDebounceChunks: 50,
@@ -1385,6 +1386,30 @@ export function AdminPage() {
                     setAudio({
                       ...audio,
                       audioDebounceChunks: Number(e.target.value) || DEFAULT_AUDIO.audioDebounceChunks,
+                    })
+                  }
+                />
+              </AdminField>
+            </AdminSection>
+
+            <AdminSection
+              title="Track position"
+              description="How far behind the player the site shows the track position. Listeners hear the audio a little late, so the bar should follow their ears, not the player."
+            >
+              <AdminField
+                label="Position offset (ms)"
+                hint="0–15000. Default 2500. The value is taken off the track position, so it never shows below 0:00 and never past the end."
+              >
+                <AdminInput
+                  type="number"
+                  min={0}
+                  max={15000}
+                  step={100}
+                  value={audio.timeInfoOffsetMs}
+                  onChange={(e) =>
+                    setAudio({
+                      ...audio,
+                      timeInfoOffsetMs: Number(e.target.value) || 0,
                     })
                   }
                 />

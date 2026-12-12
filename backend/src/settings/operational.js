@@ -13,6 +13,8 @@ export const MAX_STAGE_USERS = 9;
 export const DEFAULT_AUDIO = {
   discordBufferFrames: 100,
   discordRelayBufferMs: 3000,
+  // Hold the shown track position this far back to cover the listening delay.
+  timeInfoOffsetMs: 2500,
   pcmMaxBufferMs: 4500,
   pcmMinBufferMs: 1500,
   silenceDebounceChunks: 50,
@@ -62,6 +64,7 @@ export function normalizeAudioSettings(raw = {}) {
       10_000,
       DEFAULT_AUDIO.discordRelayBufferMs,
     ),
+    timeInfoOffsetMs: clampInt(raw.timeInfoOffsetMs, 0, 15_000, DEFAULT_AUDIO.timeInfoOffsetMs),
     pcmMaxBufferMs,
     pcmMinBufferMs,
     silenceDebounceChunks: clampInt(
