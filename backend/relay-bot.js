@@ -321,6 +321,12 @@ const client = new Client({
     GatewayIntentBits.GuildVoiceStates,
   ],
   partials: [Partials.Channel],
+  // The Fluxer SDK loads its own undici, which takes over the shared dispatcher
+  // that discord.js's bundled undici uses. On Node 22 that makes Discord reject
+  // the built-in FormData on file uploads. Global fetch keeps uploads working.
+  rest: {
+    makeRequest: (url, init) => globalThis.fetch(url, init),
+  },
 });
 
 // Track per-guild connections
