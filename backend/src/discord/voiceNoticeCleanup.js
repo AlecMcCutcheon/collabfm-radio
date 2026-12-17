@@ -189,6 +189,7 @@ export async function scanGuildTextChannelsForStaleNotices(
   guildId,
   botId,
   {
+    exceptMessageId = null,
     targets = null,
     guildProtected = false,
     protectSyncEmbed = false,
@@ -209,6 +210,7 @@ export async function scanGuildTextChannelsForStaleNotices(
     if (!channel.isTextBased?.()) continue;
     deleted += await deleteBotMessagesInChannel(channel, {
       botId,
+      exceptMessageId,
       targets,
       guildProtected,
       protectSyncEmbed,
@@ -227,7 +229,7 @@ export async function scanGuildTextChannelsForStaleNotices(
 export async function pruneStaleVoiceNoticesForGuild(
   client,
   guildId,
-  { botId, guildProtected = false, settingKey = "voiceBot" } = {},
+  { botId, guildProtected = false, settingKey = "voiceBot", exceptMessageId = null } = {},
 ) {
   const settings = getVoiceMessageCleanupSettings();
   if (!botId || guildProtected || !isVoiceMessageCleanupEnabled(settings)) return 0;
@@ -239,6 +241,7 @@ export async function pruneStaleVoiceNoticesForGuild(
   if (channelId) {
     deleted += await pruneNoticeChannel(client, guildId, channelId, {
       botId,
+      exceptMessageId,
       targets: settings.targets,
     });
     if (deleted > 0 && settings.scope === "remembered") {
@@ -248,6 +251,7 @@ export async function pruneStaleVoiceNoticesForGuild(
 
   if (settings.scope === "all_channels") {
     deleted += await scanGuildTextChannelsForStaleNotices(client, guildId, botId, {
+      exceptMessageId,
       targets: settings.targets,
     });
   }
@@ -257,7 +261,12 @@ export async function pruneStaleVoiceNoticesForGuild(
 
 export async function pruneAllStaleVoiceNotices(
   client,
-  { isGuildProtected, settingKey = "voiceBot", listGuildIds = null } = {},
+  {
+    isGuildProtected,
+    settingKey = "voiceBot",
+    listGuildIds = null,
+    activeNoticeMessageId = null,
+  } = {},
 ) {
   const settings = getVoiceMessageCleanupSettings();
   const botId = client?.user?.id;
@@ -287,10 +296,15 @@ export async function pruneAllStaleVoiceNotices(
       continue;
     }
     scanned += 1;
+    const exceptMessageId =
+      typeof activeNoticeMessageId === "function"
+        ? activeNoticeMessageId(guildId) || null
+        : null;
     totalDeleted += await pruneStaleVoiceNoticesForGuild(client, guildId, {
       botId,
       guildProtected: false,
       settingKey,
+      exceptMessageId,
     });
   }
 

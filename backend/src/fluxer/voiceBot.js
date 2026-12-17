@@ -40,6 +40,7 @@ const SETTING_KEY = "fluxerBot";
 const LOGIN_RETRY_MS = 30_000;
 const VOICE_MOVE_GRACE_MS = 2000;
 const RESTORE_DELAY_MS = 3000;
+const NOTICE_VERIFY_MS = 60_000;
 const HEART_EMOJI = "❤️";
 const HEART_EMOJI_BASE = "❤";
 
@@ -768,6 +769,7 @@ export function createFluxerVoiceBot({
           Accept: "application/json",
         },
         body: form,
+        signal: AbortSignal.timeout(15_000),
       },
     );
     if (!res.ok) {
@@ -856,7 +858,25 @@ export function createFluxerVoiceBot({
       footerText,
     ].join("\u0000");
     if (snapshot === entry.lastNoticeSnapshot && entry.noticeMessageId) {
-      return;
+      // Verify occasionally that the card still exists (cleanup or a moderator may delete it).
+      if (now - Number(entry.lastNoticeVerifiedAt || 0) < NOTICE_VERIFY_MS) return;
+      entry.lastNoticeVerifiedAt = now;
+      let stillExists = true;
+      try {
+        const existingChannel = await fetchAnyChannel(entry.noticeTextChannelId);
+        if (!existingChannel) return;
+        await existingChannel.messages.fetch(entry.noticeMessageId);
+      } catch (err) {
+        if (isMissingMessageError(err)) {
+          stillExists = false;
+        } else {
+          return;
+        }
+      }
+      if (stillExists) return;
+      entry.noticeMessageId = null;
+      entry.lastNoticeSnapshot = null;
+      entry.heartReactedKey = null;
     }
 
     let cardBuffer = null;
@@ -892,6 +912,7 @@ export function createFluxerVoiceBot({
           fallbackPayload,
         );
         entry.lastNoticeSnapshot = snapshot;
+        entry.lastNoticeVerifiedAt = now;
         await armHeartReaction(entry, message, playback, channel);
         return;
       } catch (err) {
@@ -913,6 +934,7 @@ export function createFluxerVoiceBot({
           );
           entry.noticeMessageId = message.id || existingNotice.id;
           entry.lastNoticeSnapshot = snapshot;
+          entry.lastNoticeVerifiedAt = now;
           await armHeartReaction(entry, message, playback, channel);
           return;
         } catch (err) {
@@ -925,6 +947,7 @@ export function createFluxerVoiceBot({
     const message = await sendNoticeMessage(channel, cardBuffer, fallbackPayload);
     entry.noticeMessageId = message.id;
     entry.lastNoticeSnapshot = snapshot;
+    entry.lastNoticeVerifiedAt = now;
     await armHeartReaction(entry, message, playback, channel);
   }
 
@@ -960,7 +983,11 @@ export function createFluxerVoiceBot({
   async function pruneStaleNotices(isGuildProtected) {
     if (!client?.user?.id) return;
     await pruneAllStaleVoiceNotices(client, {
-      isGuildProtected,
+      // Fluxer active sessions must be protected here; the Discord callback only
+      // knows about Discord connections.
+      isGuildProtected: (guildId) =>
+        connections.has(String(guildId)) ||
+        (typeof isGuildProtected === "function" ? isGuildProtected(guildId) : false),
       settingKey: SETTING_KEY,
       listGuildIds: () => {
         try {
@@ -969,6 +996,8 @@ export function createFluxerVoiceBot({
           return [];
         }
       },
+      activeNoticeMessageId: (guildId) =>
+        connections.get(String(guildId))?.noticeMessageId || null,
     });
   }
 

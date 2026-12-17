@@ -356,6 +356,7 @@ const pendingVoiceDisconnects = new Map(); // guildId -> timeout
 const intentionalVoiceLeaves = new Set(); // guildId
 const voiceJoinInProgress = new Set(); // guildId — /join until first now-playing sync
 const noticeSyncLocks = new Map(); // guildId — serialize embed send/edit per guild
+const NOTICE_VERIFY_MS = 60_000;
 
 function destroyRelayMedia(entry) {
   if (!entry) return;
@@ -378,6 +379,10 @@ function isGuildProtectedFromCleanup(guildId) {
   if (voiceJoinInProgress.has(guildId)) return true;
   if (relayConnections.has(guildId)) return true;
   return !!botVoiceChannel(guildId);
+}
+
+function activeDiscordNoticeMessageId(guildId) {
+  return relayConnections.get(String(guildId))?.noticeMessageId || null;
 }
 
 function cancelPendingVoiceDisconnect(guildId) {
@@ -760,7 +765,24 @@ async function syncGuildVoiceNoticeInner(
     heartCount == null ? "no-hearts" : `hearts:${heartCount}`,
   ].join("\u0000");
   if (snapshot === entry.lastNoticeSnapshot && entry.noticeMessageId) {
-    return;
+    // Verify occasionally that the card still exists (cleanup or a moderator may delete it).
+    if (now - Number(entry.lastNoticeVerifiedAt || 0) < NOTICE_VERIFY_MS) return;
+    entry.lastNoticeVerifiedAt = now;
+    let stillExists = true;
+    try {
+      const channel = await client.channels.fetch(entry.noticeTextChannelId);
+      if (!channel?.isTextBased?.()) return;
+      await channel.messages.fetch(entry.noticeMessageId);
+    } catch (err) {
+      if (err?.code === 10008 || err?.status === 404) {
+        stillExists = false;
+      } else {
+        return;
+      }
+    }
+    if (stillExists) return;
+    entry.noticeMessageId = null;
+    entry.lastNoticeSnapshot = null;
   }
 
   let cardBuffer = null;
@@ -839,6 +861,7 @@ async function syncGuildVoiceNoticeInner(
       try {
         await channel.messages.edit(entry.noticeMessageId, editPayload());
         entry.lastNoticeSnapshot = snapshot;
+        entry.lastNoticeVerifiedAt = now;
         return;
       } catch (err) {
         if (err?.code !== 10008) throw err;
@@ -852,6 +875,7 @@ async function syncGuildVoiceNoticeInner(
         entry.noticeMessageId = existingNotice.id;
         await existingNotice.edit(editPayload());
         entry.lastNoticeSnapshot = snapshot;
+        entry.lastNoticeVerifiedAt = now;
         return;
       }
     }
@@ -859,6 +883,7 @@ async function syncGuildVoiceNoticeInner(
     const message = await channel.send(sendPayload());
     entry.noticeMessageId = message.id;
     entry.lastNoticeSnapshot = snapshot;
+    entry.lastNoticeVerifiedAt = now;
   } catch (err) {
     console.warn(
       `⚠️ Relay bot: failed to sync now-playing card (guild ${guildId}):`,
@@ -2123,6 +2148,7 @@ client.once("clientReady", async () => {
   setTimeout(() => {
     void pruneAllStaleVoiceNotices(client, {
       isGuildProtected: isGuildProtectedFromCleanup,
+      activeNoticeMessageId: activeDiscordNoticeMessageId,
     });
   }, 8000);
 
@@ -2181,10 +2207,11 @@ setTimeout(() => {
       await pruneAllStaleVoiceNotices(client, {
         isGuildProtected: isGuildProtectedFromCleanup,
         settingKey: "voiceBot",
+        activeNoticeMessageId: activeDiscordNoticeMessageId,
       });
     } catch {}
     try {
-      await fluxerVoiceBot.pruneStaleNotices(isGuildProtectedFromCleanup);
+      await fluxerVoiceBot.pruneStaleNotices();
     } catch {}
   })();
 }, 8000);
@@ -2192,8 +2219,9 @@ setInterval(() => {
   void pruneAllStaleVoiceNotices(client, {
     isGuildProtected: isGuildProtectedFromCleanup,
     settingKey: "voiceBot",
+    activeNoticeMessageId: activeDiscordNoticeMessageId,
   });
-  void fluxerVoiceBot.pruneStaleNotices(isGuildProtectedFromCleanup);
+  void fluxerVoiceBot.pruneStaleNotices();
 }, 5 * 60 * 1000);
 setInterval(() => {
   touchVoiceBotHeartbeat();
