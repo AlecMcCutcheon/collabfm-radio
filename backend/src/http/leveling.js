@@ -13,7 +13,7 @@ import { getUserById } from "../db/index.js";
 import { publishNowPlayingSocialChanged, publishBroadcastSessionLogChanged } from "./liveEvents.js";
 import { appendSessionTrack } from "../radio/broadcastSessionLog.js";
 import { isContentPolicyMutedMetadata } from "../content/contentPolicy.js";
-import { pushDiscordHeartReaction } from "./partyEffects.js";
+import { pushDiscordHeartReaction, pushFluxerHeartReaction } from "./partyEffects.js";
 
 let trackSessionId = "";
 
@@ -71,9 +71,16 @@ export function getTrackSessionId() {
 }
 
 export function heartCurrentTrackFromDiscord(discordUserId) {
-  const actorId = `discord:${String(discordUserId || "").trim()}`;
-  if (!actorId || actorId === "discord:") {
-    return { ok: false, error: "Invalid Discord user" };
+  return heartCurrentTrackForPlatform({ platform: "discord", userId: discordUserId });
+}
+
+/** Heart the current track for a Discord or Fluxer user (actor id is `<platform>:<id>`). */
+export function heartCurrentTrackForPlatform({ platform = "discord", userId } = {}) {
+  const plat = platform === "fluxer" ? "fluxer" : "discord";
+  const rawId = String(userId || "").trim();
+  const actorId = `${plat}:${rawId}`;
+  if (!rawId) {
+    return { ok: false, error: plat === "fluxer" ? "Invalid Fluxer user" : "Invalid Discord user" };
   }
 
   const social = nowPlayingSocialPayload(null);
@@ -101,7 +108,8 @@ export function heartCurrentTrackFromDiscord(discordUserId) {
       trackSessionId: social.trackSessionId,
       heartCount,
     });
-    pushDiscordHeartReaction(discordUserId);
+    if (plat === "fluxer") pushFluxerHeartReaction(rawId);
+    else pushDiscordHeartReaction(rawId);
   }
 
   return {

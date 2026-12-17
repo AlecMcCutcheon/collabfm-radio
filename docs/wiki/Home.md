@@ -15,6 +15,7 @@ Detailed guides beyond the [main README](https://github.com/AlecMcCutcheon/colla
 | [Content Policy](./Content-Policy.md) | Broadcast allowlists, metadata-based filtering, and responsible use |
 | [API Access & Security](./API-Access-and-Security.md) | Which endpoints are public vs login/share-token |
 | [Discord Voice Bot Setup](./Discord-Voice-Bot-Setup.md) | Discord Developer Portal → CollabFM Admin |
+| [Fluxer Voice Bot Setup](./Fluxer-Voice-Bot-Setup.md) | Fluxer bot token → CollabFM Admin (runs alongside Discord) |
 | [Authentik SSO Setup](./Authentik-SSO-Setup.md) | OpenID Connect app for CollabFM login |
 
 ## Quick paths
@@ -57,6 +58,9 @@ Voice channel → `/join` (starts on Main station — same as the website)
 
 **Discord: one DJ only (personal feed)**  
 After `/join` → `/station` or **Switch station** on the Now Playing message
+
+**Fluxer voice bot**  
+**Admin settings** → **Fluxer bot** → token, verify, start → `!join` / `!station` / `!heart` / `!leave` in chat
 
 **Party effects (synced for everyone)**  
 Right-click **radio background** → **Party time** menu

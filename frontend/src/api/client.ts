@@ -16,6 +16,9 @@ import type {
   RelayConnectionsResponse,
   SongRequest,
   SongRequestActionResponse,
+  FluxerBotAdminResponse,
+  FluxerBotConfig,
+  FluxerBotRuntime,
   WhitelistEntry,
   VoiceBotConfig,
   VoiceBotAdminResponse,
@@ -766,6 +769,57 @@ export const api = {
       `${API}/admin/voice-bot/stop`,
       { method: "POST" },
     ),
+
+  adminFluxerBot: () => json<FluxerBotAdminResponse>(`${API}/admin/fluxer-bot`),
+
+  saveAdminFluxerBot: (body: Partial<FluxerBotConfig>) =>
+    json<{
+      ok: boolean;
+      fluxerBot?: FluxerBotAdminResponse;
+      autoStart?: { ok: boolean; skipped?: boolean; alreadyRunning?: boolean; reason?: string };
+    }>(`${API}/admin/fluxer-bot`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+
+  verifyAdminFluxerBot: (body?: Partial<FluxerBotConfig>) =>
+    json<{
+      ok: boolean;
+      error?: string;
+      botUsername?: string;
+      fluxerBot?: FluxerBotAdminResponse;
+      runtime?: FluxerBotRuntime;
+      autoStart?: { ok: boolean; skipped?: boolean; alreadyRunning?: boolean; reason?: string };
+    }>(`${API}/admin/fluxer-bot/verify`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body ?? {}),
+    }),
+
+  startAdminFluxerBot: () =>
+    json<{ ok: boolean; error?: string; external?: boolean; runtime?: FluxerBotRuntime }>(
+      `${API}/admin/fluxer-bot/start`,
+      { method: "POST" },
+    ),
+
+  stopAdminFluxerBot: () =>
+    json<{ ok: boolean; error?: string; external?: boolean; runtime?: FluxerBotRuntime }>(
+      `${API}/admin/fluxer-bot/stop`,
+      { method: "POST" },
+    ),
+
+  adminFluxerWhitelist: () => json<{ entries: WhitelistEntry[] }>(`${API}/admin/fluxer/whitelist`),
+
+  addFluxerWhitelistEntry: (body: { guild_id: string; label?: string }) =>
+    json(`${API}/admin/fluxer/whitelist`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+
+  removeFluxerWhitelistEntry: (guildId: string) =>
+    json(`${API}/admin/fluxer/whitelist/${encodeURIComponent(guildId)}`, { method: "DELETE" }),
 
   adminStream: () => json<StreamInfo>(`${API}/admin/stream`),
 

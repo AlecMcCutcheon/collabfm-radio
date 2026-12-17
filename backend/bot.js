@@ -39,7 +39,7 @@ import { onDjSwitch, setStageShareContext } from "./src/radio/stageShareXp.js";
 import { getUserById } from "./src/db/index.js";
 import { touchUserVisit } from "./src/db/userActivity.js";
 import { tryAwardApprovalXp, tryAwardRequestPlayXp } from "./src/db/userLevel.js";
-import { bumpTrackSession, getTrackSessionId, heartCurrentTrackFromDiscord } from "./src/http/leveling.js";
+import { bumpTrackSession, getTrackSessionId, heartCurrentTrackForPlatform } from "./src/http/leveling.js";
 import {
   beginBroadcastSession,
   endBroadcastSession,
@@ -3284,12 +3284,15 @@ http.createServer(async (req, res) => {
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
       const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
-      const discordUserId = String(body.discordUserId || "").trim();
-      if (!discordUserId) {
-        sendInternalJson(res, { error: "discordUserId required" }, 400);
+      const platform = body.platform === "fluxer" ? "fluxer" : "discord";
+      const userId = String(
+        platform === "fluxer" ? body.userId || "" : body.discordUserId || body.userId || "",
+      ).trim();
+      if (!userId) {
+        sendInternalJson(res, { error: `${platform === "fluxer" ? "userId" : "discordUserId"} required` }, 400);
         return;
       }
-      const result = heartCurrentTrackFromDiscord(discordUserId);
+      const result = heartCurrentTrackForPlatform({ platform, userId });
       if (!result.ok) {
         sendInternalJson(res, { error: result.error || "Failed" }, 400);
         return;

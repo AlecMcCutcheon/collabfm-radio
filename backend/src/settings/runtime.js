@@ -8,6 +8,20 @@ const VOICE_BOT_DEFAULTS = {
   messageCleanup: normalizeVoiceMessageCleanupSettings(),
 };
 
+const FLUXER_BOT_DEFAULTS = {
+  botToken: "",
+  enabled: true,
+  prefix: "!",
+  instanceUrl: "",
+};
+
+/** Command prefix: 1–3 visible characters, no spaces. Falls back to "!". */
+export function normalizeFluxerPrefix(value) {
+  const raw = String(value ?? "").trim();
+  if (!raw || raw.length > 3 || /\s/.test(raw)) return FLUXER_BOT_DEFAULTS.prefix;
+  return raw;
+}
+
 export function ensureDefaultSettings(configFile = {}) {
   if (getSetting("leveling.guestActionsGrantXp") === null) {
     setSetting("leveling.guestActionsGrantXp", true);
@@ -26,6 +40,9 @@ export function ensureDefaultSettings(configFile = {}) {
       enabled: true,
     });
   }
+  if (!getSetting("fluxerBot")) {
+    setSetting("fluxerBot", { ...FLUXER_BOT_DEFAULTS });
+  }
 }
 
 export function getVoiceBotConfig(configFile = {}) {
@@ -38,6 +55,18 @@ export function getVoiceBotConfig(configFile = {}) {
     botToken: stored.botToken || legacy.botToken || "",
     enabled: stored.enabled !== false,
     messageCleanup: normalizeVoiceMessageCleanupSettings(stored.messageCleanup),
+  };
+}
+
+export function getFluxerBotConfig() {
+  const stored = getSetting("fluxerBot", {}) || {};
+  return {
+    ...FLUXER_BOT_DEFAULTS,
+    ...stored,
+    botToken: stored.botToken || "",
+    enabled: stored.enabled !== false,
+    prefix: normalizeFluxerPrefix(stored.prefix),
+    instanceUrl: String(stored.instanceUrl || "").trim().replace(/\/+$/, ""),
   };
 }
 

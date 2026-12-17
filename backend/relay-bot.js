@@ -22,8 +22,9 @@ import { initDatabase, getSetting, setSetting, isGuildWhitelisted } from "./src/
 import { registerVoiceBotCommands } from "./src/discord/registerVoiceCommands.js";
 import { ensureDefaultSettings, getVoiceBotConfig } from "./src/settings/runtime.js";
 import { ensureOperationalSettings, getAudioSettings } from "./src/settings/operational.js";
-import { readInternalSongMirror } from "./src/voice/internalSongMirror.js";
-import { resolvePublicAlbumArtUrl } from "./src/http/publicBaseUrl.js";
+import { createFluxerVoiceBot } from "./src/fluxer/voiceBot.js";
+import { createVoiceApiClient } from "./src/voice/voiceApiClient.js";
+import { buildStationChoices, resolveStationSelection } from "./src/voice/voiceStations.js";
 import { getBrandingSettings } from "./src/http/branding.js";
 import {
   buildVoiceNowPlayingEmbed,
@@ -152,14 +153,16 @@ function clearVoiceBotHeartbeat() {
   } catch {}
 }
 
-process.on("SIGTERM", () => {
+function shutdownVoiceBots() {
+  try {
+    fluxerVoiceBot.shutdown();
+  } catch {}
   clearVoiceBotHeartbeat();
   process.exit(0);
-});
-process.on("SIGINT", () => {
-  clearVoiceBotHeartbeat();
-  process.exit(0);
-});
+}
+
+process.on("SIGTERM", shutdownVoiceBots);
+process.on("SIGINT", shutdownVoiceBots);
 
 function loadVoiceCredentials() {
   const voice = getVoiceBotConfig(config);
@@ -175,6 +178,15 @@ const PCM_RELAY_HOST =
 const BROADCAST_API_HOST =
   process.env.BROADCAST_API_HOST || (MANAGED_VOICE_BOT ? "127.0.0.1" : "collabfm");
 const WEB_PORT = config.server?.webPort;
+
+// Shared main-server API client (song info, stations, station metadata, hearts, presence).
+const voiceApi = createVoiceApiClient({
+  webPort: WEB_PORT,
+  host: BROADCAST_API_HOST,
+  managed: MANAGED_VOICE_BOT,
+  logPrefix: "Relay bot",
+});
+const { fetchVoiceStations, fetchInternalSongInfo, fetchStationMetadata } = voiceApi;
 
 // Audio format must match main server PCM bus (see pcmRelayProtocol.js)
 const PCM_FRAME_BYTES_LOCAL = PCM_FRAME_BYTES;
@@ -307,6 +319,19 @@ const client = new Client({
 
 // Track per-guild connections
 const relayConnections = new Map(); // guildId -> { connection, player, buffered, onData }
+
+// Fluxer voice bot runs in this process too, sharing the PCM relay feed and station logic.
+const fluxerVoiceBot = createFluxerVoiceBot({
+  config,
+  voiceApi,
+  buildPlaybackInfo: playbackInfoForEntry,
+  stationByLabelMap,
+  resetRailPacing: (railId) => resetRailPacingForRail(railId),
+  getCurrentLiveRailId: () => currentLiveRailId,
+  onConnectionsChanged: () => {
+    void updatePresenceFromBroadcastStatus();
+  },
+});
 
 // Discord may emit a brief "left channel" voice state while dragging between channels.
 const VOICE_MOVE_GRACE_MS = 2000;
@@ -501,7 +526,7 @@ function buildGlobalPresenceActivity(status) {
 
 function collectDjStationRailIds() {
   const railIds = new Set();
-  for (const entry of relayConnections.values()) {
+  for (const [, entry] of allVoiceEntries()) {
     if (entry.stationMode === "dj" && entry.stationRailId) {
       railIds.add(entry.stationRailId);
     }
@@ -541,7 +566,7 @@ function reconcileDjStationRailIds(stationsPayload) {
   const byLabel = stationByLabelMap(stationsPayload);
   let changed = false;
 
-  for (const entry of relayConnections.values()) {
+  for (const [, entry] of allVoiceEntries()) {
     if (entry.stationMode !== "dj") continue;
     if (entry.stationRailId && currentRailIds.has(entry.stationRailId)) continue;
 
@@ -553,7 +578,10 @@ function reconcileDjStationRailIds(stationsPayload) {
     changed = true;
   }
 
-  if (changed) persistVoiceBotConnections();
+  if (changed) {
+    persistVoiceBotConnections();
+    fluxerVoiceBot.persistConnections();
+  }
 }
 
 function normalizePlaybackText(value) {
@@ -787,76 +815,7 @@ async function refreshAllVoiceNotices(mainStatus, stationByRail, stationsPayload
   for (const [guildId, entry] of relayConnections.entries()) {
     await syncGuildVoiceNotice(guildId, entry, mainStatus, stationByRail, stationsPayload);
   }
-}
-
-async function fetchStationMetadata(railIds, { logSource = null } = {}) {
-  if (!railIds.length || !WEB_PORT) return [];
-
-  const params = new URLSearchParams();
-  params.set("rails", railIds.join(","));
-  if (logSource) params.set("logSource", logSource);
-
-  const url = `http://${BROADCAST_API_HOST}:${WEB_PORT}/internal/station-metadata?${params.toString()}`;
-  const maxAttempts = 3;
-
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 12_000);
-    try {
-      const res = await fetch(url, {
-        signal: controller.signal,
-        headers: { Accept: "application/json", Connection: "close" },
-      });
-      const text = await res.text();
-      if (!res.ok) {
-        if (logSource) {
-          console.warn(
-            `📡 [${logSource}] /internal/station-metadata HTTP ${res.status} rails=[${railIds.join(",")}] body=${text}`,
-          );
-        }
-        return [];
-      }
-      let data = {};
-      try {
-        data = JSON.parse(text);
-      } catch (parseErr) {
-        throw new Error(`Invalid JSON (${text.slice(0, 120)}): ${parseErr?.message || parseErr}`);
-      }
-      const stations = Array.isArray(data?.stations) ? data.stations : [];
-      if (logSource) {
-        console.log(
-          `📡 [${logSource}] relay-bot received station-metadata rails=[${railIds.join(",")}]: ${JSON.stringify({ stations })}`,
-        );
-      }
-      return stations;
-    } catch (err) {
-      const retryable = /premature close|ECONNRESET|socket hang up|aborted/i.test(
-        String(err?.message || err),
-      );
-      if (logSource && attempt >= maxAttempts) {
-        console.warn(
-          `📡 [${logSource}] /internal/station-metadata fetch failed rails=[${railIds.join(",")}] attempt=${attempt}/${maxAttempts}:`,
-          err?.message || err,
-        );
-      }
-      if (!retryable || attempt >= maxAttempts) {
-        if (railIds.length > 1) {
-          const merged = [];
-          for (const railId of railIds) {
-            const one = await fetchStationMetadata([railId], { logSource });
-            merged.push(...one);
-          }
-          return merged;
-        }
-        return [];
-      }
-      await new Promise((resolve) => setTimeout(resolve, 150 * attempt));
-    } finally {
-      clearTimeout(timeout);
-    }
-  }
-
-  return [];
+  await fluxerVoiceBot.refreshNotices(mainStatus, stationByRail, stationsPayload);
 }
 
 async function logDiscordStationSelection({
@@ -905,64 +864,8 @@ async function logDiscordStationSelection({
   );
 }
 
-async function fetchInternalSongInfo() {
-  if (WEB_PORT) {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 4000);
-    try {
-      const res = await fetch(
-        `http://${BROADCAST_API_HOST}:${WEB_PORT}/internal/song-info`,
-        { signal: controller.signal },
-      );
-      if (res.ok) return await res.json();
-    } catch (err) {
-      if (!MANAGED_VOICE_BOT) throw err;
-    } finally {
-      clearTimeout(timeout);
-    }
-  }
-
-  if (MANAGED_VOICE_BOT) {
-    const mirrored = readInternalSongMirror();
-    if (!mirrored) return null;
-    return {
-      ...mirrored,
-      albumArtUrl: resolvePublicAlbumArtUrl(mirrored.albumArtUrl) ?? mirrored.albumArtUrl ?? null,
-    };
-  }
-
-  if (!WEB_PORT) {
-    throw new Error("WEB_PORT not set in config.server.webPort");
-  }
-
-  return null;
-}
-
 async function postInternalDiscordTrackHeart(discordUserId) {
-  if (!WEB_PORT) return { ok: false, error: "Radio server unavailable" };
-
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 4000);
-  try {
-    const res = await fetch(
-      `http://${BROADCAST_API_HOST}:${WEB_PORT}/internal/discord-track-heart`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Accept: "application/json" },
-        body: JSON.stringify({ discordUserId: String(discordUserId) }),
-        signal: controller.signal,
-      },
-    );
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      return { ok: false, error: data.error || `HTTP ${res.status}` };
-    }
-    return { ok: true, ...data };
-  } catch (err) {
-    return { ok: false, error: err?.message || "Request failed" };
-  } finally {
-    clearTimeout(timeout);
-  }
+  return voiceApi.postTrackHeart({ platform: "discord", userId: discordUserId });
 }
 
 function logSongInfoFetchError(err) {
@@ -1015,13 +918,18 @@ async function updatePresenceFromBroadcastStatus() {
     if (presence.snapshot !== lastGlobalPresenceSnapshot) {
       lastGlobalPresenceSnapshot = presence.snapshot;
       try {
-        applyDiscordPresence(presence.activity);
-        console.log(
-          `🎧 Relay bot presence set: Listening to ${presence.activity.name || "…"}${presence.activity.state ? ` — ${presence.activity.state}` : ""}`,
-        );
+        if (typeof client.isReady === "function" && client.isReady() && client.user) {
+          applyDiscordPresence(presence.activity);
+        }
       } catch (err) {
-        console.error("❌ Relay bot: Failed to set presence:", err.message);
+        console.error("❌ Relay bot: Failed to set Discord presence:", err.message);
       }
+      try {
+        fluxerVoiceBot.applyPresence(presence.activity);
+      } catch {}
+      console.log(
+        `🎧 Voice bot presence set: Listening to ${presence.activity.name || "…"}${presence.activity.state ? ` — ${presence.activity.state}` : ""}`,
+      );
     }
 
     await refreshAllVoiceNotices(mainStatus, stationByRail, stationsPayload);
@@ -1075,8 +983,15 @@ function getRailPaceState(railId) {
   return state;
 }
 
+function allVoiceEntries() {
+  const out = [];
+  for (const [guildId, entry] of relayConnections) out.push([guildId, entry]);
+  for (const [guildId, entry] of fluxerVoiceBot.entries()) out.push([guildId, entry]);
+  return out;
+}
+
 function railHasSubscribers(railId) {
-  for (const entry of relayConnections.values()) {
+  for (const [, entry] of allVoiceEntries()) {
     if (frameMatchesGuildStation(railId, entry)) return true;
   }
   return false;
@@ -1093,13 +1008,13 @@ function frameMatchesGuildStation(railId, entry) {
   return false;
 }
 
-/** @param {Set<string>|null} servedGuilds guilds that received this frame */
-function dispatchTaggedPcmToVoiceConnections(railId, frame, servedGuilds = null) {
-  for (const [guildId, entry] of relayConnections) {
+/** @param {Set<object>|null} servedEntries entries that received this frame */
+function dispatchTaggedPcmToVoiceConnections(railId, frame, servedEntries = null) {
+  for (const [, entry] of allVoiceEntries()) {
     if (!frameMatchesGuildStation(railId, entry)) continue;
     try {
       entry.onFrame(frame);
-      servedGuilds?.add(guildId);
+      servedEntries?.add(entry);
       pcmFramesDelivered++;
     } catch {}
   }
@@ -1107,8 +1022,8 @@ function dispatchTaggedPcmToVoiceConnections(railId, frame, servedGuilds = null)
 
 function pacedVoiceOutputTick() {
   const minFrames = discordRelayJoinBufferFrames();
-  /** @type {Set<string>} */
-  const servedGuilds = new Set();
+  /** @type {Set<object>} */
+  const servedEntries = new Set();
 
   for (const [railId, state] of railPacedQueues) {
     if (!railHasSubscribers(railId)) {
@@ -1125,14 +1040,14 @@ function pacedVoiceOutputTick() {
     const hasFrame = state.queue.length > 0;
     const frame = hasFrame ? state.queue.shift() : silentPcmFrame;
     if (!hasFrame) pcmSilenceFills++;
-    dispatchTaggedPcmToVoiceConnections(railId, frame, servedGuilds);
+    dispatchTaggedPcmToVoiceConnections(railId, frame, servedEntries);
   }
 
-  // Any guild that got no frame this tick still gets silence. This keeps the Discord
+  // Any connection that got no frame this tick still gets silence. This keeps the
   // audio stream fed when the live rail disappears (DJ stop, relay reconnect), so the
   // player does not go idle and stay silent until someone re-invites the bot.
-  for (const [guildId, entry] of relayConnections) {
-    if (servedGuilds.has(guildId)) continue;
+  for (const [, entry] of allVoiceEntries()) {
+    if (servedEntries.has(entry)) continue;
     pcmSilenceFills++;
     try {
       entry.onFrame(silentPcmFrame);
@@ -1346,73 +1261,15 @@ function createRelayFrameHandler(buffered, guildId) {
   return handler;
 }
 
-async function fetchVoiceStations() {
-  if (!WEB_PORT) {
-    return { liveRailId: null, stations: [] };
-  }
-
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 8000);
-  try {
-    const res = await fetch(
-      `http://${BROADCAST_API_HOST}:${WEB_PORT}/internal/voice-stations`,
-      {
-        signal: controller.signal,
-        headers: { Accept: "application/json", Connection: "close" },
-      },
-    );
-    if (!res.ok) {
-      throw new Error(`HTTP ${res.status}`);
-    }
-    return await res.json();
-  } finally {
-    clearTimeout(timeout);
-  }
-}
-
 function mainStationAutocompleteChoices() {
   return [{ name: "Main station (follow live DJ)", value: MAIN_STATION_ID }];
 }
 
-function buildStationChoices(stationsPayload, query = "") {
-  const q = String(query || "").trim().toLowerCase();
-  const choices = [
-    {
-      name: "Main station (follow live DJ)",
-      value: MAIN_STATION_ID,
-    },
-  ];
-
-  for (const station of stationsPayload?.stations || []) {
-    const name = station.isLive
-      ? `${station.displayName} (live now)`
-      : station.displayName;
-    choices.push({
-      name: String(name || "DJ").slice(0, 100),
-      value: station.wsId,
-    });
-  }
-
-  if (!q) return choices;
-  return choices.filter((choice) => choice.name.toLowerCase().includes(q));
-}
-
-function resolveStationSelection(value, stationsPayload) {
-  if (value === MAIN_STATION_ID) {
-    return { ok: true, mode: "main", railId: null, label: "Main station" };
-  }
-
-  const match = (stationsPayload?.stations || []).find((station) => station.wsId === value);
-  if (!match) {
-    return { ok: false, error: "That DJ is not on stage right now." };
-  }
-
-  return {
-    ok: true,
-    mode: "dj",
-    railId: match.wsId,
-    label: match.displayName || "DJ",
-  };
+function resetRailPacingForRail(railId) {
+  if (!railId) return;
+  const state = getRailPaceState(railId);
+  state.queue.length = 0;
+  state.started = false;
 }
 
 function applyGuildStation(guildId, { mode, railId, label }) {
@@ -1425,11 +1282,7 @@ function applyGuildStation(guildId, { mode, railId, label }) {
   entry.lastNoticeSnapshot = null;
 
   const targetRailId = mode === "dj" ? railId : currentLiveRailId;
-  if (targetRailId) {
-    const state = getRailPaceState(targetRailId);
-    state.queue.length = 0;
-    state.started = false;
-  }
+  if (targetRailId) resetRailPacingForRail(targetRailId);
 
   entry.onFrame.reset?.();
   persistVoiceBotConnections();
@@ -2191,19 +2044,6 @@ client.once("clientReady", async () => {
   setTimeout(() => {
     void restoreVoiceConnectionsAfterRestart();
   }, 3000);
-  setInterval(updatePresenceFromBroadcastStatus, 5000);
-  setInterval(() => {
-    void pruneAllStaleVoiceNotices(client, {
-      isGuildProtected: isGuildProtectedFromCleanup,
-    });
-  }, 5 * 60 * 1000);
-  setInterval(() => {
-    touchVoiceBotHeartbeat();
-    persistVoiceBotConnections();
-  }, 30000);
-  setInterval(() => {
-    reconcileVoiceConnections("voice connection watchdog");
-  }, 60000);
 });
 
 let loginAttempted = false;
@@ -2238,6 +2078,45 @@ function tryLoginVoiceBot() {
     setTimeout(tryLoginVoiceBot, 30000);
   });
 }
+
+// Fluxer bot: logs in when its token is saved + verified (loops on its own).
+fluxerVoiceBot.start();
+
+// Shared polling for both bots. Runs even when Discord is not configured, so a
+// Fluxer-only setup still updates presence, now-playing cards, and heartbeats.
+setTimeout(() => {
+  void updatePresenceFromBroadcastStatus();
+}, 1500);
+setInterval(updatePresenceFromBroadcastStatus, 5000);
+setTimeout(() => {
+  void (async () => {
+    try {
+      await pruneAllStaleVoiceNotices(client, {
+        isGuildProtected: isGuildProtectedFromCleanup,
+        settingKey: "voiceBot",
+      });
+    } catch {}
+    try {
+      await fluxerVoiceBot.pruneStaleNotices(isGuildProtectedFromCleanup);
+    } catch {}
+  })();
+}, 8000);
+setInterval(() => {
+  void pruneAllStaleVoiceNotices(client, {
+    isGuildProtected: isGuildProtectedFromCleanup,
+    settingKey: "voiceBot",
+  });
+  void fluxerVoiceBot.pruneStaleNotices(isGuildProtectedFromCleanup);
+}, 5 * 60 * 1000);
+setInterval(() => {
+  touchVoiceBotHeartbeat();
+  persistVoiceBotConnections();
+  fluxerVoiceBot.touchHeartbeat();
+}, 30000);
+setInterval(() => {
+  reconcileVoiceConnections("voice connection watchdog");
+  fluxerVoiceBot.reconcile();
+}, 60000);
 
 tryLoginVoiceBot();
 setInterval(tryLoginVoiceBot, 60000);

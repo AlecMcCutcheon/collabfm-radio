@@ -1,5 +1,6 @@
 import { getSetting, setSetting } from "../db/index.js";
 import { VOICE_STATION_SELECT_PREFIX } from "./voiceStationSelect.js";
+import { FLUXER_NOTICE_FOOTER_PREFIX } from "./voiceNowPlayingEmbed.js";
 import {
   getVoiceMessageCleanupSettings,
   isVoiceMessageCleanupEnabled,
@@ -17,7 +18,9 @@ export function isCollabFmVoiceNoticeMessage(message) {
     ),
   );
   if (hasStationSelect) return true;
-  return embed.footer?.text === "Switch station ↓";
+  if (embed.footer?.text === "Switch station ↓") return true;
+  // Fluxer cards have no components, so they carry the command hint in the footer.
+  return String(embed.footer?.text || "").startsWith(FLUXER_NOTICE_FOOTER_PREFIX);
 }
 
 function isVoiceSlashReplyMessage(message) {
@@ -59,25 +62,25 @@ export async function findCollabFmVoiceNoticeMessage(channel, botId) {
   return null;
 }
 
-export function rememberNoticeChannel(guildId, channelId) {
+export function rememberNoticeChannel(guildId, channelId, settingKey = "voiceBot") {
   const gid = String(guildId || "").trim();
   const cid = String(channelId || "").trim();
   if (!gid || !cid) return;
-  const voice = getSetting("voiceBot", {});
-  setSetting("voiceBot", {
+  const voice = getSetting(settingKey, {});
+  setSetting(settingKey, {
     ...voice,
     noticeChannels: { ...(voice.noticeChannels || {}), [gid]: cid },
   });
 }
 
-export function forgetNoticeChannel(guildId) {
+export function forgetNoticeChannel(guildId, settingKey = "voiceBot") {
   const gid = String(guildId || "").trim();
   if (!gid) return;
-  const voice = getSetting("voiceBot", {});
+  const voice = getSetting(settingKey, {});
   if (!voice.noticeChannels?.[gid]) return;
   const noticeChannels = { ...voice.noticeChannels };
   delete noticeChannels[gid];
-  setSetting("voiceBot", { ...voice, noticeChannels });
+  setSetting(settingKey, { ...voice, noticeChannels });
 }
 
 /** Delete bot messages in a text channel that match the configured cleanup target. */
@@ -177,15 +180,17 @@ export async function scanGuildTextChannelsForStaleNotices(
     minAgeMs = VOICE_NOTICE_MIN_CLEANUP_AGE_MS,
   } = {},
 ) {
-  const guild = client.guilds.cache.get(guildId);
+  // discord.js: guilds.cache.get / channels.cache / channels.fetch
+  // Fluxer SDK: guilds.get / guild.channels (collection) with no channel fetch
+  const guild = client.guilds.cache?.get?.(guildId) ?? client.guilds.get?.(guildId);
   if (!guild || !botId) return 0;
 
   let deleted = 0;
   try {
-    await guild.channels.fetch();
+    await guild.channels.fetch?.();
   } catch {}
 
-  for (const channel of guild.channels.cache.values()) {
+  for (const channel of (guild.channels.cache || guild.channels).values()) {
     if (!channel.isTextBased?.()) continue;
     deleted += await deleteBotMessagesInChannel(channel, {
       botId,
@@ -207,13 +212,13 @@ export async function scanGuildTextChannelsForStaleNotices(
 export async function pruneStaleVoiceNoticesForGuild(
   client,
   guildId,
-  { botId, guildProtected = false } = {},
+  { botId, guildProtected = false, settingKey = "voiceBot" } = {},
 ) {
   const settings = getVoiceMessageCleanupSettings();
   if (!botId || guildProtected || !isVoiceMessageCleanupEnabled(settings)) return 0;
 
   let deleted = 0;
-  const voice = getSetting("voiceBot", {});
+  const voice = getSetting(settingKey, {});
   const channelId = voice.noticeChannels?.[String(guildId)];
 
   if (channelId) {
@@ -222,7 +227,7 @@ export async function pruneStaleVoiceNoticesForGuild(
       targets: settings.targets,
     });
     if (deleted > 0 && settings.scope === "remembered") {
-      forgetNoticeChannel(guildId);
+      forgetNoticeChannel(guildId, settingKey);
     }
   }
 
@@ -235,7 +240,10 @@ export async function pruneStaleVoiceNoticesForGuild(
   return deleted;
 }
 
-export async function pruneAllStaleVoiceNotices(client, { isGuildProtected } = {}) {
+export async function pruneAllStaleVoiceNotices(
+  client,
+  { isGuildProtected, settingKey = "voiceBot", listGuildIds = null } = {},
+) {
   const settings = getVoiceMessageCleanupSettings();
   const botId = client?.user?.id;
   if (!botId) return;
@@ -244,11 +252,13 @@ export async function pruneAllStaleVoiceNotices(client, { isGuildProtected } = {
     return;
   }
 
-  const voice = getSetting("voiceBot", {});
+  const voice = getSetting(settingKey, {});
   const noticeChannels = voice.noticeChannels || {};
   const guildIds = new Set([
     ...Object.keys(noticeChannels),
-    ...client.guilds.cache.keys(),
+    ...(typeof listGuildIds === "function"
+      ? listGuildIds()
+      : [...client.guilds.cache.keys()]),
   ]);
 
   let scanned = 0;
@@ -265,6 +275,7 @@ export async function pruneAllStaleVoiceNotices(client, { isGuildProtected } = {
     totalDeleted += await pruneStaleVoiceNoticesForGuild(client, guildId, {
       botId,
       guildProtected: false,
+      settingKey,
     });
   }
 

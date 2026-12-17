@@ -143,21 +143,31 @@ export function voiceNoticeSnapshot(
   ].join("\0");
 }
 
-export function buildVoiceNowPlayingEmbed({
-  stationLabel,
-  djName,
-  title,
-  artist,
-  broadcastActive,
-  isLive,
-  radioDisplayName,
-  albumArtUrl,
-  url,
-  licenseUrl,
-  licenseType,
-  sourceLabel,
-  sourceSite,
-}) {
+/** Footer prefix that marks a now-playing card posted by the Fluxer bot. */
+export const FLUXER_NOTICE_FOOTER_PREFIX = "Commands: ";
+
+/**
+ * Platform-neutral now-playing embed data (Discord APIEmbed / Fluxer RESTPostAPIEmbed shape).
+ * The Discord bot wraps it in an EmbedBuilder; the Fluxer bot sends it as-is.
+ */
+export function buildVoiceNowPlayingEmbedData(
+  {
+    stationLabel,
+    djName,
+    title,
+    artist,
+    broadcastActive,
+    isLive,
+    radioDisplayName,
+    albumArtUrl,
+    url,
+    licenseUrl,
+    licenseType,
+    sourceLabel,
+    sourceSite,
+  },
+  { footerText = "Switch station ↓" } = {},
+) {
   const normalizedTitle = normalizeTitle(title);
   const normalizedArtist = normalizeArtist(artist);
   const station = String(stationLabel || "Main station").trim() || "Main station";
@@ -185,33 +195,36 @@ export function buildVoiceNowPlayingEmbed({
     color = 0x9333ea;
   }
 
-  const embed = new EmbedBuilder()
-    .setAuthor({ name: brand })
-    .setColor(color)
-    .setTitle("Now Playing");
-  if (artUrl) embed.setThumbnail(artUrl);
-
+  let description;
   if (normalizedTitle || normalizedArtist) {
     const lines = [];
     if (normalizedTitle) lines.push(`**${normalizedTitle}**`);
     appendTrackMetadataLines(lines, normalizedArtist, linkFields);
-    embed.setDescription(lines.join("\n"));
+    description = lines.join("\n");
   } else {
-    embed.setDescription(
-      broadcastActive ? "_Track info pending…_" : "_Nothing on air yet_",
-    );
+    description = broadcastActive ? "_Track info pending…_" : "_Nothing on air yet_";
   }
 
-  embed.addFields({ name: "\u200b", value: "\u200b" });
-
-  const rowFields = [
+  const fields = [{ name: "\u200b", value: "\u200b" }];
+  fields.push(
     { name: "Station", value: station, inline: true },
     { name: "Status", value: statusText, inline: true },
-  ];
-  if (dj) rowFields.push({ name: "DJ", value: dj, inline: true });
-  embed.addFields(rowFields);
+  );
+  if (dj) fields.push({ name: "DJ", value: dj, inline: true });
 
-  embed.setFooter({ text: "Switch station ↓" });
+  const data = {
+    author: { name: brand },
+    color,
+    title: "Now Playing",
+    description,
+    fields,
+    footer: { text: footerText },
+  };
+  if (artUrl) data.thumbnail = { url: artUrl };
+  return data;
+}
 
-  return embed;
+/** Discord EmbedBuilder built from the shared now-playing data. */
+export function buildVoiceNowPlayingEmbed(options) {
+  return new EmbedBuilder(buildVoiceNowPlayingEmbedData(options));
 }

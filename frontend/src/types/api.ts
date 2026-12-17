@@ -509,6 +509,44 @@ export interface VoiceBotAdminResponse {
   note: string;
 }
 
+export interface FluxerBotVerified {
+  at: number;
+  botId: string;
+  botUsername: string;
+}
+
+export interface FluxerBotConfig {
+  botToken: string;
+  botTokenConfigured?: boolean;
+  enabled: boolean;
+  prefix: string;
+  instanceUrl?: string;
+  verified?: FluxerBotVerified | null;
+}
+
+export interface FluxerBotRuntime {
+  mode: "managed" | "external";
+  running: boolean;
+  loggedIn: boolean;
+  heartbeatOk: boolean;
+  localProcessRunning: boolean;
+  pid: number | null;
+  localStartedAt: number | null;
+  lastHeartbeat: number | null;
+  lastExit: { code?: number | null; signal?: string | null; at?: number } | null;
+  verified: FluxerBotVerified | null;
+  credentialsConfigured: boolean;
+  enabled: boolean;
+  botUsername: string | null;
+}
+
+export interface FluxerBotAdminResponse {
+  fluxerBot: FluxerBotConfig;
+  runtime: FluxerBotRuntime;
+  note: string;
+  commands: Array<{ name: string; description: string }>;
+}
+
 export interface ShareLink {
   id: number;
   token: string;

@@ -112,6 +112,23 @@ export function pushDiscordHeartReaction(discordUserId) {
   return effect;
 }
 
+/** Broadcast react_love for a Fluxer notice reaction heart (no XP). */
+export function pushFluxerHeartReaction(fluxerUserId) {
+  const id = String(fluxerUserId || "").trim();
+  if (!id) return null;
+  const actorId = `fluxer:${id}`;
+  const x = 0.42 + Math.random() * 0.16;
+  const y = 0.34 + Math.random() * 0.14;
+  const effect = pushEffect("react_love", x, y, actorId, {
+    userId: actorId,
+    avatarUrl: null,
+    avatarVariant: 0,
+    coverIcon: 0,
+  });
+  notifyPartyEffect(effect);
+  return effect;
+}
+
 function reactorForTarget(body) {
   const targetUserId = String(body.targetUserId || "").trim();
   if (!targetUserId) return null;

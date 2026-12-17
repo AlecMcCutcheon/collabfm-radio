@@ -9,6 +9,7 @@
 - [Content Policy](./Content-Policy.md)
 - [API Access & Security](./API-Access-and-Security.md)
 - [Discord Voice Bot Setup](./Discord-Voice-Bot-Setup.md)
+- [Fluxer Voice Bot Setup](./Fluxer-Voice-Bot-Setup.md)
 - [Authentik SSO Setup](./Authentik-SSO-Setup.md)
 
 ### Repo

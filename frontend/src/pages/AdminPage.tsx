@@ -25,14 +25,14 @@ import {
   RoleBadge,
   OIDC_FIELDS,
 } from "../components/admin/adminUi";
-import type { AdminUser, AudioPipelineSettings, BrandingSettings, BuildInfo, ContainerUpdateStatus, IntegrationsSettings, LimitsSettings, OidcConfig, ShareLink, StreamInfo, VoiceBotConfig, VoiceBotMessageCleanupScope, VoiceBotMessageCleanupTarget, VoiceBotRuntime, WhitelistEntry } from "../types/api";
+import type { AdminUser, AudioPipelineSettings, BrandingSettings, BuildInfo, ContainerUpdateStatus, FluxerBotConfig, FluxerBotRuntime, IntegrationsSettings, LimitsSettings, OidcConfig, ShareLink, StreamInfo, VoiceBotConfig, VoiceBotMessageCleanupScope, VoiceBotMessageCleanupTarget, VoiceBotRuntime, WhitelistEntry } from "../types/api";
 import { applyStationTitle } from "../utils/stationTitle";
 import { absolutePublicUrl } from "../utils/publicUrl";
 import { registrationPendingCountBadgeClass } from "../utils/registrationStatus";
 import { imageFallbackHandler, proceduralStationLogo, resolveBrandingImageUrl } from "../utils/brandingImage";
 import { generateCompliantPassword, validatePasswordPolicy } from "../utils/passwordPolicy";
 
-type Tab = "users" | "discord" | "sharing" | "oidc" | "radio" | "security" | "system";
+type Tab = "users" | "discord" | "fluxer" | "sharing" | "oidc" | "radio" | "security" | "system";
 
 function hasOidcProviderAdminToken(token?: string): boolean {
   return String(token ?? "").trim().length > 0;
@@ -106,6 +106,20 @@ export function AdminPage() {
   const [voiceNote, setVoiceNote] = useState("");
   const [verifyBusy, setVerifyBusy] = useState(false);
   const [botBusy, setBotBusy] = useState(false);
+  const [fluxerBot, setFluxerBot] = useState<FluxerBotConfig>({
+    botToken: "",
+    enabled: true,
+    prefix: "!",
+    instanceUrl: "",
+  });
+  const [fluxerRuntime, setFluxerRuntime] = useState<FluxerBotRuntime | null>(null);
+  const [fluxerNote, setFluxerNote] = useState("");
+  const [fluxerCommands, setFluxerCommands] = useState<Array<{ name: string; description: string }>>([]);
+  const [fluxerWhitelist, setFluxerWhitelist] = useState<WhitelistEntry[]>([]);
+  const [fluxerVerifyBusy, setFluxerVerifyBusy] = useState(false);
+  const [fluxerBotBusy, setFluxerBotBusy] = useState(false);
+  const [newFluxerGuildId, setNewFluxerGuildId] = useState("");
+  const [newFluxerGuildLabel, setNewFluxerGuildLabel] = useState("");
   const [streamInfo, setStreamInfo] = useState<StreamInfo | null>(null);
   const [shareLinks, setShareLinks] = useState<ShareLink[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -182,11 +196,13 @@ export function AdminPage() {
   const reload = async () => {
     setError(null);
     try {
-      const [u, o, w, vb, stream, links, settings, registration] = await Promise.all([
+      const [u, o, w, vb, fb, fw, stream, links, settings, registration] = await Promise.all([
         api.adminUsers(),
         api.adminOidc(),
         api.adminWhitelist(),
         api.adminVoiceBot(),
+        api.adminFluxerBot(),
+        api.adminFluxerWhitelist(),
         api.adminStream(),
         api.adminShareLinks(),
         api.adminSettings(),
@@ -202,6 +218,11 @@ export function AdminPage() {
       setVoiceRuntime(vb.runtime);
       setInviteUrl(vb.inviteUrl);
       setVoiceNote(vb.note);
+      setFluxerBot(fb.fluxerBot);
+      setFluxerRuntime(fb.runtime);
+      setFluxerNote(fb.note);
+      setFluxerCommands(fb.commands || []);
+      setFluxerWhitelist(fw.entries);
       setStreamInfo(stream);
       setRegistrationEnabled(registration.settings.enabled === true);
       setRegistrationPendingCount(registration.pendingCount ?? 0);
@@ -263,6 +284,14 @@ export function AdminPage() {
     if (tab !== "discord") return;
     const id = window.setInterval(() => {
       void api.adminVoiceBot().then((vb) => setVoiceRuntime(vb.runtime)).catch(() => {});
+    }, 5000);
+    return () => window.clearInterval(id);
+  }, [tab]);
+
+  useEffect(() => {
+    if (tab !== "fluxer") return;
+    const id = window.setInterval(() => {
+      void api.adminFluxerBot().then((fb) => setFluxerRuntime(fb.runtime)).catch(() => {});
     }, 5000);
     return () => window.clearInterval(id);
   }, [tab]);
@@ -656,6 +685,101 @@ export function AdminPage() {
     }
   };
 
+  const saveFluxerBot = async () => {
+    setError(null);
+    try {
+      const res = await api.saveAdminFluxerBot(fluxerBot);
+      if (res.fluxerBot) {
+        setFluxerBot(res.fluxerBot.fluxerBot);
+        setFluxerRuntime(res.fluxerBot.runtime);
+        setFluxerNote(res.fluxerBot.note);
+        setFluxerCommands(res.fluxerBot.commands || fluxerCommands);
+      }
+      flash("Fluxer bot settings saved — verify again if you changed the token");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Save failed");
+    }
+  };
+
+  const verifyFluxerBot = async () => {
+    setFluxerVerifyBusy(true);
+    setError(null);
+    try {
+      const result = await api.verifyAdminFluxerBot(fluxerBot);
+      if (!result.ok) {
+        setError(result.error || "Verification failed");
+        return;
+      }
+      if (result.fluxerBot) {
+        setFluxerBot(result.fluxerBot.fluxerBot);
+        setFluxerRuntime(result.runtime ?? result.fluxerBot.runtime);
+        setFluxerNote(result.fluxerBot.note);
+        setFluxerCommands(result.fluxerBot.commands || fluxerCommands);
+      } else {
+        await reload();
+      }
+      if (result.autoStart?.ok && !result.autoStart?.alreadyRunning && !result.autoStart?.skipped) {
+        flash(`Verified and started Fluxer bot @${result.botUsername}`);
+      } else {
+        flash(`Verified Fluxer bot @${result.botUsername}`);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Verification failed");
+    } finally {
+      setFluxerVerifyBusy(false);
+    }
+  };
+
+  const startFluxerBot = async () => {
+    setFluxerBotBusy(true);
+    setError(null);
+    try {
+      const result = await api.startAdminFluxerBot();
+      if (!result.ok) {
+        setError(result.error || "Could not start Fluxer bot");
+        return;
+      }
+      if (result.runtime) setFluxerRuntime(result.runtime);
+      await reload();
+      flash(result.external ? "Voice bot runs in Docker — see note below" : "Fluxer bot started");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not start Fluxer bot");
+    } finally {
+      setFluxerBotBusy(false);
+    }
+  };
+
+  const stopFluxerBot = async () => {
+    setFluxerBotBusy(true);
+    setError(null);
+    try {
+      const result = await api.stopAdminFluxerBot();
+      if (!result.ok) {
+        setError(result.error || "Could not stop Fluxer bot");
+        return;
+      }
+      if (result.runtime) setFluxerRuntime(result.runtime);
+      await reload();
+      flash(result.external ? "Voice bot runs in Docker — see note below" : "Fluxer bot stopped");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not stop Fluxer bot");
+    } finally {
+      setFluxerBotBusy(false);
+    }
+  };
+
+  const addFluxerWhitelist = async () => {
+    if (!newFluxerGuildId.trim()) return;
+    await api.addFluxerWhitelistEntry({
+      guild_id: newFluxerGuildId.trim(),
+      label: newFluxerGuildLabel || undefined,
+    });
+    setNewFluxerGuildId("");
+    setNewFluxerGuildLabel("");
+    await reload();
+    flash("Fluxer server added to whitelist");
+  };
+
   const addWhitelist = async () => {
     if (!newGuildId.trim()) return;
     await api.addWhitelistEntry({ guild_id: newGuildId.trim(), label: newGuildLabel || undefined });
@@ -668,6 +792,7 @@ export function AdminPage() {
   const tabs: Array<{ id: Tab; label: string }> = [
     { id: "users", label: "Users" },
     { id: "discord", label: "Discord bot" },
+    { id: "fluxer", label: "Fluxer bot" },
     { id: "sharing", label: "Share links" },
     { id: "oidc", label: "OIDC / SSO" },
     { id: "radio", label: "Radio" },
@@ -688,7 +813,7 @@ export function AdminPage() {
           <AdminBackButton />
           <div className="min-w-0">
             <h1 className="text-2xl font-bold text-white">Radio Admin</h1>
-            <p className="text-sm text-gray-400">Manage users, streaming, Discord, and sign-in settings.</p>
+            <p className="text-sm text-gray-400">Manage users, streaming, Discord, Fluxer, and sign-in settings.</p>
           </div>
         </div>
 
@@ -1097,6 +1222,142 @@ export function AdminPage() {
                   onChange={(e) => setNewGuildLabel(e.target.value)}
                 />
                 <AdminBtn className="w-full sm:w-auto" onClick={() => void addWhitelist()}>
+                  Add
+                </AdminBtn>
+              </div>
+            </AdminSection>
+          </>
+        )}
+
+        {tab === "fluxer" && (
+          <>
+            <AdminSection
+              title="Fluxer voice bot"
+              description="Runs alongside the Discord bot in the same voice-bot process. Save the token, verify it with Fluxer, then start the bot."
+              badge={
+                <span
+                  className={`text-xs px-2.5 py-1 rounded-full ${
+                    fluxerRuntime?.loggedIn
+                      ? "bg-green-900/50 text-green-300"
+                      : fluxerRuntime?.running
+                        ? "bg-amber-900/50 text-amber-300"
+                        : "bg-gray-700 text-gray-400"
+                  }`}
+                >
+                  {fluxerRuntime?.loggedIn ? "Connected" : fluxerRuntime?.running ? "Running" : "Stopped"}
+                </span>
+              }
+            >
+              {fluxerBot.verified && (
+                <p className="text-green-400/90 text-xs rounded-lg bg-green-950/30 border border-green-900/40 px-3 py-2">
+                  Verified as <strong>{fluxerBot.verified.botUsername}</strong> —{" "}
+                  {new Date(fluxerBot.verified.at).toLocaleString()}
+                </p>
+              )}
+              <AdminCheckbox
+                checked={!!fluxerBot.enabled}
+                onChange={(checked) => setFluxerBot({ ...fluxerBot, enabled: checked })}
+                label="Enable Fluxer bot"
+              />
+              <AdminField label="Bot Token">
+                <AdminSecretInput
+                  className="font-mono text-xs"
+                  value={fluxerBot.botToken}
+                  onChange={(e) => setFluxerBot({ ...fluxerBot, botToken: e.target.value })}
+                  placeholder={fluxerBot.botToken ? "Bot token saved" : "Paste Fluxer bot token"}
+                  revealLabel="Show bot token"
+                  hideLabel="Hide bot token"
+                  autoComplete="off"
+                />
+              </AdminField>
+              <AdminField
+                label="Command prefix"
+                hint="Fluxer has no slash commands yet, so the bot uses chat commands like !join, !station, !heart, !leave."
+              >
+                <AdminInput
+                  className="font-mono text-xs"
+                  value={fluxerBot.prefix}
+                  onChange={(e) => setFluxerBot({ ...fluxerBot, prefix: e.target.value })}
+                  placeholder="!"
+                  maxLength={3}
+                />
+              </AdminField>
+              <AdminField
+                label="Instance URL (optional)"
+                hint="Leave empty for hosted Fluxer (fluxer.com). Set only if you self-host Fluxer."
+              >
+                <AdminInput
+                  className="font-mono text-xs"
+                  value={fluxerBot.instanceUrl ?? ""}
+                  onChange={(e) => setFluxerBot({ ...fluxerBot, instanceUrl: e.target.value })}
+                  placeholder="https://fluxer.com"
+                />
+              </AdminField>
+              {fluxerNote && <p className="text-gray-500 text-xs">{fluxerNote}</p>}
+              {fluxerRuntime?.mode === "external" && (
+                <p className="text-amber-200/80 text-xs rounded-lg bg-amber-950/30 border border-amber-900/40 px-3 py-2">
+                  Docker mode: restart <code className="text-amber-100">collabfm-voice</code> after token changes.
+                </p>
+              )}
+              <div className="flex flex-wrap gap-2">
+                <AdminBtn variant="secondary" onClick={() => void saveFluxerBot()}>Save</AdminBtn>
+                <AdminBtn disabled={fluxerVerifyBusy} onClick={() => void verifyFluxerBot()}>
+                  {fluxerVerifyBusy ? "Verifying…" : "Verify token"}
+                </AdminBtn>
+                <AdminBtn variant="success" disabled={fluxerBotBusy || !fluxerBot.verified || fluxerRuntime?.mode === "external"} onClick={() => void startFluxerBot()}>
+                  Start bot
+                </AdminBtn>
+                <AdminBtn variant="danger" disabled={fluxerBotBusy || !fluxerRuntime?.running || fluxerRuntime?.mode === "external"} onClick={() => void stopFluxerBot()}>
+                  Stop bot
+                </AdminBtn>
+              </div>
+              {fluxerCommands.length > 0 && (
+                <div className="rounded-lg border border-gray-700/80 bg-gray-900/40 p-3 text-xs text-gray-400 space-y-1">
+                  <p className="font-semibold text-gray-200">Chat commands</p>
+                  {fluxerCommands.map((c) => (
+                    <p key={c.name}>
+                      <span className="font-mono text-gray-200">{c.name}</span> — {c.description}
+                    </p>
+                  ))}
+                  <p className="text-gray-500">
+                    Hearts count the same as website hearts (DJ XP + synced ❤️ party effect). Fluxer reactions on the now-playing card also work.
+                  </p>
+                </div>
+              )}
+            </AdminSection>
+
+            <AdminSection title="Fluxer server whitelist" description="Only these Fluxer server (guild) IDs may use the bot.">
+              <ul className="space-y-2">
+                {fluxerWhitelist.map((e) => (
+                  <li key={e.guild_id} className={`${adminListItemClass} flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2`}>
+                    <span>{e.guild_id} {e.label ? `— ${e.label}` : ""}</span>
+                    <button
+                      type="button"
+                      className="text-red-400 text-sm hover:text-red-300"
+                      onClick={async () => {
+                        await api.removeFluxerWhitelistEntry(e.guild_id);
+                        await reload();
+                      }}
+                    >
+                      Remove
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              <div className={adminInlineRowClass}>
+                <AdminInput
+                  className="mt-0 w-full sm:flex-1 sm:min-w-0"
+                  placeholder="Fluxer server ID"
+                  value={newFluxerGuildId}
+                  onChange={(e) => setNewFluxerGuildId(e.target.value)}
+                />
+                <AdminInput
+                  className="mt-0 w-full sm:flex-1 sm:min-w-0"
+                  placeholder="Label (optional)"
+                  value={newFluxerGuildLabel}
+                  onChange={(e) => setNewFluxerGuildLabel(e.target.value)}
+                />
+                <AdminBtn className="w-full sm:w-auto" onClick={() => void addFluxerWhitelist()}>
                   Add
                 </AdminBtn>
               </div>

@@ -44,8 +44,7 @@ export function getVoiceBotRuntimeStatus() {
   };
 }
 
-export function canManagedVoiceBotAutoStart() {
-  if (isExternalVoiceBotMode()) return false;
+function canManagedDiscordBotAutoStart() {
   const voiceBot = getSetting("voiceBot", {});
   if (voiceBot.enabled === false) return false;
   if (!voiceBot.clientId || !voiceBot.botToken) return false;
@@ -53,6 +52,47 @@ export function canManagedVoiceBotAutoStart() {
   const fp = credentialsFingerprint(voiceBot.clientId, voiceBot.botToken);
   if (voiceBot.verified.fingerprint && voiceBot.verified.fingerprint !== fp) return false;
   return true;
+}
+
+export function canManagedFluxerBotAutoStart() {
+  if (isExternalVoiceBotMode()) return false;
+  const fluxerBot = getSetting("fluxerBot", {});
+  if (fluxerBot.enabled === false) return false;
+  if (!fluxerBot.botToken) return false;
+  if (!fluxerBot.verified?.at) return false;
+  const fp = credentialsFingerprint("fluxer", fluxerBot.botToken);
+  if (fluxerBot.verified.fingerprint && fluxerBot.verified.fingerprint !== fp) return false;
+  return true;
+}
+
+export function canManagedVoiceBotAutoStart() {
+  if (isExternalVoiceBotMode()) return false;
+  return canManagedDiscordBotAutoStart() || canManagedFluxerBotAutoStart();
+}
+
+/** Runtime status for the Fluxer bot (runs in the same voice-bot process as Discord). */
+export function getFluxerBotRuntimeStatus() {
+  const fluxerBot = getSetting("fluxerBot", {});
+  const heartbeatOk = heartbeatFresh(fluxerBot.lastHeartbeat);
+  const localRunning = voiceBotChild != null && voiceBotChild.exitCode == null;
+  const external = isExternalVoiceBotMode();
+  const processRunning = external ? heartbeatOk : localRunning;
+
+  return {
+    mode: external ? "external" : "managed",
+    running: processRunning,
+    loggedIn: processRunning && heartbeatOk && !!fluxerBot.loggedIn,
+    heartbeatOk,
+    localProcessRunning: localRunning,
+    pid: localRunning ? voiceBotChild.pid : null,
+    localStartedAt,
+    lastHeartbeat: fluxerBot.lastHeartbeat ?? null,
+    lastExit: lastLocalExit,
+    verified: fluxerBot.verified ?? null,
+    credentialsConfigured: !!fluxerBot.botToken,
+    enabled: fluxerBot.enabled !== false,
+    botUsername: fluxerBot.botUsername ?? fluxerBot.verified?.botUsername ?? null,
+  };
 }
 
 export function maybeAutoStartManagedVoiceBot({ reason = "auto" } = {}) {

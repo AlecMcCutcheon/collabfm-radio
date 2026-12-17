@@ -11,15 +11,24 @@ import {
   countOidcOnlyUsers,
   listUsers,
   listWhitelist,
+  listFluxerWhitelist,
+  removeFluxerWhitelistEntry,
   removeOidcGroupMapping,
   removeWhitelistEntry,
   replaceOidcGroupMappings,
   setOidcGroupMapping,
   setSetting,
   updateUser,
+  upsertFluxerWhitelistEntry,
   upsertWhitelistEntry,
 } from "../db/index.js";
-import { getVoiceBotConfig, mergeSecretField, normalizeVoiceMessageCleanupSettings } from "../settings/runtime.js";
+import {
+  getFluxerBotConfig,
+  getVoiceBotConfig,
+  mergeSecretField,
+  normalizeFluxerPrefix,
+  normalizeVoiceMessageCleanupSettings,
+} from "../settings/runtime.js";
 import {
   integrationsAdminPayload,
   saveIntegrationsSettings,
@@ -75,7 +84,9 @@ import {
 import { refreshChatTypingForActor } from "../chat/chatTypingPublish.js";
 import { getActiveListenerCount } from "../radio/streamHub.js";
 import { verifyVoiceBotCredentials, credentialsFingerprint } from "../discord/verifyBot.js";
+import { verifyFluxerBotCredentials } from "../fluxer/verifyBot.js";
 import {
+  getFluxerBotRuntimeStatus,
   getVoiceBotRuntimeStatus,
   maybeAutoStartManagedVoiceBot,
   startManagedVoiceBot,
@@ -115,6 +126,39 @@ function voiceBotPayload() {
     note: runtime.mode === "external"
       ? "Voice bot runs as the collabfm-voice Docker service. Verify credentials here; restart that container to apply token changes."
       : "Save credentials, verify them, then use Start bot — or leave enabled and the backend will start it automatically after verify/startup.",
+  };
+}
+
+function fluxerBotPayload() {
+  const fluxerBot = getFluxerBotConfig();
+  const runtime = getFluxerBotRuntimeStatus();
+  return {
+    fluxerBot: {
+      botToken: fluxerBot.botToken,
+      botTokenConfigured: !!fluxerBot.botToken,
+      enabled: fluxerBot.enabled !== false,
+      prefix: fluxerBot.prefix,
+      instanceUrl: fluxerBot.instanceUrl || "",
+      verified: fluxerBot.verified
+        ? {
+            at: fluxerBot.verified.at,
+            botId: fluxerBot.verified.botId,
+            botUsername: fluxerBot.verified.botUsername,
+          }
+        : null,
+    },
+    runtime,
+    note:
+      runtime.mode === "external"
+        ? "The voice bot runs as the collabfm-voice Docker service. Verify the token here; restart that container to apply token changes."
+        : "Save the token, verify it, then Start bot. Leave enabled and the backend also starts it at startup.",
+    commands: [
+      { name: `${fluxerBot.prefix}join`, description: "Join your voice channel on Main station" },
+      { name: `${fluxerBot.prefix}station <name>`, description: "Switch station (no name lists stations)" },
+      { name: `${fluxerBot.prefix}heart`, description: "Heart the current track (or react ❤️ on the now-playing card)" },
+      { name: `${fluxerBot.prefix}leave`, description: "Leave the voice channel" },
+      { name: `${fluxerBot.prefix}help`, description: "Show the command list" },
+    ],
   };
 }
 
@@ -809,6 +853,137 @@ export async function handleAdminRoutes(req, res, pathname, method) {
       console.error("[admin] save voice bot failed:", e);
       return writeAdminJsonError(res, 400, "Invalid request");
     }
+  }
+
+  // ---- Fluxer bot ----
+  if (pathname === "/api/admin/fluxer-bot" && method === "GET") {
+    return json(res, 200, fluxerBotPayload());
+  }
+
+  if (pathname === "/api/admin/fluxer-bot/status" && method === "GET") {
+    return json(res, 200, { runtime: getFluxerBotRuntimeStatus() });
+  }
+
+  if (pathname === "/api/admin/fluxer-bot/verify" && method === "POST") {
+    try {
+      const body = await readBody(req);
+      const current = getSetting("fluxerBot", {});
+      const botToken = mergeSecretField(body.botToken, current.botToken);
+      const instanceUrl =
+        body.instanceUrl != null
+          ? String(body.instanceUrl).trim().replace(/\/+$/, "")
+          : current.instanceUrl || "";
+      const result = await verifyFluxerBotCredentials({ botToken, instanceUrl });
+      if (!result.ok) {
+        return writeAdminJsonFailure(
+          res,
+          400,
+          voiceBotClientError(result, "Could not verify Fluxer bot token"),
+        );
+      }
+
+      const fingerprint = credentialsFingerprint("fluxer", botToken);
+      setSetting("fluxerBot", {
+        ...current,
+        botToken,
+        instanceUrl: result.instanceUrl || instanceUrl,
+        verified: {
+          at: Date.now(),
+          botId: result.botId,
+          botUsername: result.botUsername,
+          fingerprint,
+        },
+      });
+
+      const autoStart = maybeAutoStartManagedVoiceBot({ reason: "fluxer-verify" });
+
+      return json(res, 200, {
+        ok: true,
+        botUsername: result.botUsername,
+        botId: result.botId,
+        fluxerBot: fluxerBotPayload(),
+        autoStart,
+        runtime: getFluxerBotRuntimeStatus(),
+      });
+    } catch (e) {
+      console.error("[admin] verify fluxer bot failed:", e);
+      return writeAdminJsonFailure(res, 400, "Invalid request");
+    }
+  }
+
+  if (pathname === "/api/admin/fluxer-bot/start" && method === "POST") {
+    const fluxerBot = getFluxerBotConfig();
+    if (!fluxerBot.botToken) {
+      return writeAdminJsonFailure(res, 400, "Save a Fluxer bot token first");
+    }
+    if (!fluxerBot.verified?.at) {
+      return writeAdminJsonFailure(res, 400, "Verify the Fluxer token before starting the bot");
+    }
+    const fp = credentialsFingerprint("fluxer", fluxerBot.botToken);
+    if (fluxerBot.verified.fingerprint && fluxerBot.verified.fingerprint !== fp) {
+      return writeAdminJsonFailure(
+        res,
+        400,
+        "Token changed since last verification — verify again",
+      );
+    }
+    const result = startManagedVoiceBot();
+    if (!result.ok) {
+      return writeAdminJsonFailure(res, 400, voiceBotClientError(result));
+    }
+    return json(res, 200, { ...result, runtime: getFluxerBotRuntimeStatus() });
+  }
+
+  if (pathname === "/api/admin/fluxer-bot/stop" && method === "POST") {
+    const result = stopManagedVoiceBot();
+    if (!result.ok) {
+      return writeAdminJsonFailure(res, 400, voiceBotClientError(result));
+    }
+    return json(res, 200, { ...result, runtime: getFluxerBotRuntimeStatus() });
+  }
+
+  if (pathname === "/api/admin/fluxer-bot" && method === "PUT") {
+    try {
+      const body = await readBody(req);
+      const current = getSetting("fluxerBot", {});
+      const botToken = mergeSecretField(body.botToken, current.botToken);
+      const next = {
+        ...current,
+        botToken,
+        enabled: body.enabled != null ? !!body.enabled : current.enabled !== false,
+      };
+      if (body.prefix != null) next.prefix = normalizeFluxerPrefix(body.prefix);
+      if (body.instanceUrl != null) {
+        next.instanceUrl = String(body.instanceUrl).trim().replace(/\/+$/, "");
+      }
+      const fp = credentialsFingerprint("fluxer", botToken);
+      if (current.verified?.fingerprint && current.verified.fingerprint !== fp) {
+        delete next.verified;
+      }
+      setSetting("fluxerBot", next);
+      const autoStart = maybeAutoStartManagedVoiceBot({ reason: "fluxer-save" });
+      return json(res, 200, { ok: true, fluxerBot: fluxerBotPayload(), autoStart });
+    } catch (e) {
+      console.error("[admin] save fluxer bot failed:", e);
+      return writeAdminJsonError(res, 400, "Invalid request");
+    }
+  }
+
+  if (pathname === "/api/admin/fluxer/whitelist" && method === "GET") {
+    return json(res, 200, { entries: listFluxerWhitelist() });
+  }
+
+  if (pathname === "/api/admin/fluxer/whitelist" && method === "POST") {
+    const body = await readBody(req);
+    if (!body.guild_id) return writeAdminJsonError(res, 400, "guild_id required");
+    upsertFluxerWhitelistEntry(String(body.guild_id), body.label, body.enabled !== false);
+    return json(res, 200, { ok: true });
+  }
+
+  const fluxerWlDel = pathname.match(/^\/api\/admin\/fluxer\/whitelist\/(.+)$/);
+  if (fluxerWlDel && method === "DELETE") {
+    removeFluxerWhitelistEntry(decodeURIComponent(fluxerWlDel[1]));
+    return json(res, 200, { ok: true });
   }
 
   if (pathname === "/api/admin/stream" && method === "GET") {

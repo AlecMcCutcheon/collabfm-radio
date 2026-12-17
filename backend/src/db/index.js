@@ -325,6 +325,33 @@ export function isGuildWhitelisted(guildId) {
   return !!row;
 }
 
+export function listFluxerWhitelist() {
+  return getDb()
+    .prepare("SELECT guild_id, label, enabled, created_at FROM fluxer_server_whitelist ORDER BY guild_id")
+    .all();
+}
+
+export function upsertFluxerWhitelistEntry(guildId, label, enabled = 1) {
+  getDb()
+    .prepare(
+      `INSERT INTO fluxer_server_whitelist (guild_id, label, enabled)
+       VALUES (?, ?, ?)
+       ON CONFLICT(guild_id) DO UPDATE SET label = excluded.label, enabled = excluded.enabled`
+    )
+    .run(guildId, label ?? null, enabled ? 1 : 0);
+}
+
+export function removeFluxerWhitelistEntry(guildId) {
+  getDb().prepare("DELETE FROM fluxer_server_whitelist WHERE guild_id = ?").run(guildId);
+}
+
+export function isFluxerGuildWhitelisted(guildId) {
+  const row = getDb()
+    .prepare("SELECT 1 FROM fluxer_server_whitelist WHERE guild_id = ? AND enabled = 1")
+    .get(String(guildId));
+  return !!row;
+}
+
 export function listOidcGroupMappings() {
   return getDb().prepare("SELECT oidc_group, role FROM oidc_group_mappings").all();
 }
