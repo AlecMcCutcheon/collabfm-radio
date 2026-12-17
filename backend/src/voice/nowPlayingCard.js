@@ -15,7 +15,7 @@ const { createCanvas, GlobalFonts, loadImage } = canvas;
 
 export { NOW_PLAYING_CARD_FILENAME };
 
-const CARD_WIDTH = 1080;
+const CARD_WIDTH = 960;
 const CARD_HEIGHT = 408;
 const PAD_X = 38;
 
