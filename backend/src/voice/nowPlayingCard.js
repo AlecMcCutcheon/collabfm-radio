@@ -436,6 +436,14 @@ export async function renderNowPlayingCard(data = {}, options = {}) {
   ensureFonts();
   const now = Number.isFinite(options.now) ? options.now : Date.now();
   const localOrigin = options.localOrigin || "";
+  // Transparent side margins keep the visible card narrower in clients that
+  // scale wide images to a fixed preview box (Discord uses about 400x300).
+  const cardMarginX = Math.max(0, Math.min(Number(options.cardMarginX) || 0, CARD_WIDTH / 4));
+  const CARD_LEFT = cardMarginX;
+  const CARD_RIGHT = CARD_WIDTH - cardMarginX;
+  const CARD_INNER_WIDTH = CARD_RIGHT - CARD_LEFT;
+  const CONTENT_LEFT = CARD_LEFT + PAD_X;
+  const CONTENT_RIGHT = CARD_RIGHT - PAD_X;
 
   const brand = normalizeText(data.radioDisplayName) || "Radio";
   const station = normalizeText(data.stationLabel) || "Main station";
@@ -469,24 +477,25 @@ export async function renderNowPlayingCard(data = {}, options = {}) {
 
   // Background
   ctx.save();
-  roundRect(ctx, 1, 1, CARD_WIDTH - 2, CARD_HEIGHT - 2, 28);
+  roundRect(ctx, CARD_LEFT + 1, 1, CARD_INNER_WIDTH - 2, CARD_HEIGHT - 2, 28);
   ctx.clip();
-  const bg = ctx.createLinearGradient(0, 0, CARD_WIDTH, CARD_HEIGHT);
+  const bg = ctx.createLinearGradient(CARD_LEFT, 0, CARD_RIGHT, CARD_HEIGHT);
   bg.addColorStop(0, "#323c4d");
   bg.addColorStop(1, "#1b2230");
   ctx.fillStyle = bg;
-  ctx.fillRect(0, 0, CARD_WIDTH, CARD_HEIGHT);
+  ctx.fillRect(CARD_LEFT, 0, CARD_INNER_WIDTH, CARD_HEIGHT);
 
-  const glow = ctx.createRadialGradient(CARD_WIDTH * 0.86, -60, 0, CARD_WIDTH * 0.86, -60, 460);
+  const glowX = CARD_LEFT + CARD_INNER_WIDTH * 0.86;
+  const glow = ctx.createRadialGradient(glowX, -60, 0, glowX, -60, 460);
   glow.addColorStop(0, "rgba(135, 206, 250, 0.10)");
   glow.addColorStop(1, "rgba(135, 206, 250, 0)");
   ctx.fillStyle = glow;
-  ctx.fillRect(0, 0, CARD_WIDTH, CARD_HEIGHT);
+  ctx.fillRect(CARD_LEFT, 0, CARD_INNER_WIDTH, CARD_HEIGHT);
   ctx.restore();
 
   // Border
   ctx.save();
-  roundRect(ctx, 1, 1, CARD_WIDTH - 2, CARD_HEIGHT - 2, 28);
+  roundRect(ctx, CARD_LEFT + 1, 1, CARD_INNER_WIDTH - 2, CARD_HEIGHT - 2, 28);
   ctx.lineWidth = 2;
   ctx.strokeStyle = COLORS.border;
   ctx.stroke();
@@ -495,7 +504,7 @@ export async function renderNowPlayingCard(data = {}, options = {}) {
   // Header: brand + status/station pills
   const pillHeight = 34;
   const pillY = 27;
-  const rightEdge = CARD_WIDTH - PAD_X;
+  const rightEdge = CONTENT_RIGHT;
   const statusWidth = measurePill(ctx, statusText, true);
   const stationWidth = measurePill(ctx, station, false);
   const stationX = rightEdge - stationWidth;
@@ -504,8 +513,8 @@ export async function renderNowPlayingCard(data = {}, options = {}) {
   ctx.font = "700 25px Inter";
   ctx.fillStyle = COLORS.accent;
   ctx.textBaseline = "alphabetic";
-  const brandMaxWidth = Math.max(120, statusX - 18 - PAD_X);
-  ctx.fillText(fitText(ctx, brand, brandMaxWidth), PAD_X, 52);
+  const brandMaxWidth = Math.max(120, statusX - 18 - CONTENT_LEFT);
+  ctx.fillText(fitText(ctx, brand, brandMaxWidth), CONTENT_LEFT, 52);
 
   drawPill(ctx, {
     x: stationX,
@@ -525,17 +534,17 @@ export async function renderNowPlayingCard(data = {}, options = {}) {
   });
 
   ctx.fillStyle = "rgba(75, 85, 99, 0.45)";
-  ctx.fillRect(PAD_X, 78, CARD_WIDTH - PAD_X * 2, 1);
+  ctx.fillRect(CONTENT_LEFT, 78, CONTENT_RIGHT - CONTENT_LEFT, 1);
 
   // Cover art
   const coverSize = 184;
-  const coverX = PAD_X;
+  const coverX = CONTENT_LEFT;
   const coverY = 100;
   drawCover(ctx, coverImage, coverX, coverY, coverSize, title, artist);
 
   // Text column
-  const contentX = 248;
-  const contentRight = rightEdge;
+  const contentX = CONTENT_LEFT + 210;
+  const contentRight = CONTENT_RIGHT;
   const contentWidth = contentRight - contentX;
 
   ctx.font = "700 15px Inter";
@@ -608,22 +617,26 @@ export async function renderNowPlayingCard(data = {}, options = {}) {
 
   // Footer
   ctx.fillStyle = "rgba(75, 85, 99, 0.45)";
-  ctx.fillRect(PAD_X, 338, CARD_WIDTH - PAD_X * 2, 1);
+  ctx.fillRect(CONTENT_LEFT, 338, CONTENT_RIGHT - CONTENT_LEFT, 1);
 
   ctx.font = "600 16px Inter";
   ctx.fillStyle = "#cbd5e1";
   let footerLeft = "";
   if (dj) footerLeft = `DJ: ${dj}`;
   if (footerLeft) {
-    const leftMax = Math.min(360, CARD_WIDTH - PAD_X * 2 - 220);
-    ctx.fillText(fitText(ctx, footerLeft, leftMax), PAD_X, 374);
+    const leftMax = Math.min(360, CONTENT_RIGHT - CONTENT_LEFT - 220);
+    ctx.fillText(fitText(ctx, footerLeft, leftMax), CONTENT_LEFT, 374);
   }
 
   if (footerText) {
     ctx.font = "400 15px Inter";
     ctx.fillStyle = COLORS.footerMuted;
     ctx.textAlign = "right";
-    ctx.fillText(fitText(ctx, footerText, CARD_WIDTH - PAD_X * 2 - 380), rightEdge, 374);
+    ctx.fillText(
+      fitText(ctx, footerText, CONTENT_RIGHT - CONTENT_LEFT - 380),
+      CONTENT_RIGHT,
+      374,
+    );
     ctx.textAlign = "left";
   }
 
