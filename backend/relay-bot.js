@@ -772,8 +772,8 @@ async function syncGuildVoiceNoticeInner(
         heartCount,
         footerText: "",
       },
-      // Side margin keeps the card narrower inside Discord's ~400px image preview box.
-      { now, localOrigin: LOCAL_API_ORIGIN, cardMarginX: 40 },
+      // Right margin keeps the card narrower inside Discord's ~400px image preview box.
+      { now, localOrigin: LOCAL_API_ORIGIN, cardMarginRight: 40 },
     );
   } catch (err) {
     console.warn(

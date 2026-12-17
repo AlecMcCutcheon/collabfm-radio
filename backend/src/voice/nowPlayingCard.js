@@ -436,11 +436,14 @@ export async function renderNowPlayingCard(data = {}, options = {}) {
   ensureFonts();
   const now = Number.isFinite(options.now) ? options.now : Date.now();
   const localOrigin = options.localOrigin || "";
-  // Transparent side margins keep the visible card narrower in clients that
+  // A transparent right margin keeps the visible card narrower in clients that
   // scale wide images to a fixed preview box (Discord uses about 400x300).
-  const cardMarginX = Math.max(0, Math.min(Number(options.cardMarginX) || 0, CARD_WIDTH / 4));
-  const CARD_LEFT = cardMarginX;
-  const CARD_RIGHT = CARD_WIDTH - cardMarginX;
+  const cardMarginRight = Math.max(
+    0,
+    Math.min(Number(options.cardMarginRight) || 0, CARD_WIDTH / 2),
+  );
+  const CARD_LEFT = 0;
+  const CARD_RIGHT = CARD_WIDTH - cardMarginRight;
   const CARD_INNER_WIDTH = CARD_RIGHT - CARD_LEFT;
   const CONTENT_LEFT = CARD_LEFT + PAD_X;
   const CONTENT_RIGHT = CARD_RIGHT - PAD_X;
