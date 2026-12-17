@@ -35,12 +35,12 @@ CollabFM can relay your live stream into Discord voice channels using a **Discor
 After saving Client ID in CollabFM, use **Invite bot to server** in **Admin → Discord bot**, or build an invite URL manually:
 
 ```
-https://discord.com/api/oauth2/authorize?client_id=YOUR_APPLICATION_ID&permissions=36700160&scope=bot%20applications.commands
+https://discord.com/api/oauth2/authorize?client_id=YOUR_APPLICATION_ID&permissions=3263552&scope=bot%20applications.commands
 ```
 
 Replace `YOUR_APPLICATION_ID` with your Application ID.
 
-The bot needs permission to **Connect**, **Speak**, and use **Slash Commands** in voice channels.
+The bot needs permission to **Connect**, **Speak**, **View Channels**, **Send Messages**, **Attach Files**, **Embed Links**, **Read Message History**, and use **Slash Commands**. If you invited the bot earlier, re-invite it with the link above, or grant **Attach Files** in the text channel.
 
 ---
 
@@ -51,7 +51,7 @@ The bot needs permission to **Connect**, **Speak**, and use **Slash Commands** i
 3. Enable **Enable voice bot**.
 4. Paste **Application ID (Client ID)**.
 5. Paste **Bot Token**.
-6. Set **Public site URL** to your station’s public HTTPS URL (e.g. `https://radio.example.com`) — used for rich embeds and artwork.
+6. Set **Public site URL** to your station’s public HTTPS URL (e.g. `https://radio.example.com`) — used for track links and as a fallback for artwork.
 7. Click **Save**.
 8. Click **Verify credentials** — should show bot username if valid.
 9. Click **Start bot** (or run `relay-bot.js` separately in Docker).
@@ -88,14 +88,15 @@ In a whitelisted server, join a voice channel, then:
 
 ### Now Playing message
 
-After `/join`, the bot posts (and keeps updating) a **Now Playing** embed in the text channel:
+After `/join`, the bot posts (and keeps updating) a **Now Playing** image card in the text channel. It uses the same layout as the website's now-playing panel:
 
-- Album art, title, artist
+- Cover art, title, artist, and the source + license line
 - **Station**, **Status** (e.g. LIVE / On stage / Waiting), and **DJ** name
-- **Switch station** dropdown — same choices as `/station` (Main station + DJs currently on stage)
-- **Heart** button on the embed when a track is playing (grants DJ XP, same idea as on the website)
+- Progress bar with elapsed and total time, and the heart count
+- **Switch station** dropdown below the image — same choices as `/station` (Main station + DJs currently on stage)
+- **Heart** button below the image when a track is playing (grants DJ XP, same idea as on the website)
 
-The embed and dropdown refresh as tracks and stage assignments change. Pick a station from the menu anytime; you do not need to run `/station` again unless you prefer the command.
+The bot draws the card as a PNG and attaches it to the message, so the cover art always shows. While a track plays, the card updates about every 5 seconds so the progress bar moves and new hearts show. If the card cannot be drawn, the bot falls back to the older text embed. Pick a station from the menu anytime; you do not need to run `/station` again unless you prefer the command.
 
 ### Typical flows
 
@@ -125,4 +126,4 @@ The embed and dropdown refresh as tracks and stage assignments change. Pick a st
 | Verify fails | Token copied correctly; bot not deleted in Developer Portal |
 | Bot won’t join | Server Guild ID in whitelist; bot invited to server |
 | No audio | Voice bot process running; station is live; check Admin runtime **Running** |
-| Embeds broken | **Public site URL** matches your real HTTPS origin |
+| Card image missing or edits fail | Bot can **Attach Files** in the text channel; re-invite with the link above |

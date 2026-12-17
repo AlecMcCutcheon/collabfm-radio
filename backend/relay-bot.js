@@ -1,7 +1,7 @@
 // relay-bot.js — Discord voice bot (Admin → Discord voice bot credentials)
 // /join, /leave, /station; per-channel now-playing embeds + simple global presence.
 
-import { Client, GatewayIntentBits, SlashCommandBuilder, Partials, ActivityType } from "discord.js";
+import { AttachmentBuilder, Client, GatewayIntentBits, SlashCommandBuilder, Partials, ActivityType } from "discord.js";
 import { GatewayOpcodes } from "discord-api-types/v10";
 import { randomUUID } from "node:crypto";
 import {
@@ -27,9 +27,14 @@ import { createVoiceApiClient } from "./src/voice/voiceApiClient.js";
 import { buildStationChoices, resolveStationSelection } from "./src/voice/voiceStations.js";
 import { getBrandingSettings } from "./src/http/branding.js";
 import {
+  NOW_PLAYING_CARD_FILENAME,
   buildVoiceNowPlayingEmbed,
   voiceNoticeSnapshot,
 } from "./src/discord/voiceNowPlayingEmbed.js";
+import {
+  renderNowPlayingCard,
+  resolveCardProgress,
+} from "./src/voice/nowPlayingCard.js";
 import {
   buildVoiceHeartButtonRow,
   parseVoiceHeartCustomId,
@@ -178,6 +183,7 @@ const PCM_RELAY_HOST =
 const BROADCAST_API_HOST =
   process.env.BROADCAST_API_HOST || (MANAGED_VOICE_BOT ? "127.0.0.1" : "collabfm");
 const WEB_PORT = config.server?.webPort;
+const LOCAL_API_ORIGIN = WEB_PORT ? `http://${BROADCAST_API_HOST}:${WEB_PORT}` : "";
 
 // Shared main-server API client (song info, stations, station metadata, hearts, presence).
 const voiceApi = createVoiceApiClient({
@@ -324,6 +330,7 @@ const relayConnections = new Map(); // guildId -> { connection, player, buffered
 const fluxerVoiceBot = createFluxerVoiceBot({
   config,
   voiceApi,
+  localOrigin: LOCAL_API_ORIGIN,
   buildPlaybackInfo: playbackInfoForEntry,
   stationByLabelMap,
   resetRailPacing: (railId) => resetRailPacingForRail(railId),
@@ -626,6 +633,8 @@ function playbackInfoForEntry(entry, mainStatus, stationByRail, stationByLabel, 
     station?.sourceLabel ?? (followsLiveRail ? mainStatus?.sourceLabel : null) ?? null;
   const sourceSite =
     station?.sourceSite ?? (followsLiveRail ? mainStatus?.sourceSite : null) ?? null;
+  const timeInfo =
+    station?.timeInfo ?? (followsLiveRail ? mainStatus?.timeInfo : null) ?? null;
 
   return {
     stationLabel: isMain
@@ -642,6 +651,7 @@ function playbackInfoForEntry(entry, mainStatus, stationByRail, stationByLabel, 
     licenseType,
     sourceLabel,
     sourceSite,
+    timeInfo,
     broadcastActive: isMain ? !!mainStatus?.active : !!station && station.active !== false,
     isLive: station?.isLive ?? (railId != null && railId === liveRailId),
   };
@@ -685,7 +695,7 @@ async function deleteVoiceNotice(entry) {
   } catch {}
 }
 
-async function syncGuildVoiceNotice(guildId, entry, mainStatus, stationByRail, stationsPayload) {
+async function syncGuildVoiceNotice(guildId, entry, mainStatus, stationByRail, stationsPayload, social = null) {
   const prev = noticeSyncLocks.get(guildId) || Promise.resolve();
   let release;
   const gate = new Promise((resolve) => {
@@ -696,7 +706,7 @@ async function syncGuildVoiceNotice(guildId, entry, mainStatus, stationByRail, s
 
   try {
     await prev;
-    await syncGuildVoiceNoticeInner(guildId, entry, mainStatus, stationByRail, stationsPayload);
+    await syncGuildVoiceNoticeInner(guildId, entry, mainStatus, stationByRail, stationsPayload, social);
   } finally {
     release();
     if (noticeSyncLocks.get(guildId) === chain) {
@@ -711,6 +721,7 @@ async function syncGuildVoiceNoticeInner(
   mainStatus,
   stationByRail,
   stationsPayload,
+  social = null,
 ) {
   if (!entry?.noticeTextChannelId) return;
 
@@ -725,14 +736,39 @@ async function syncGuildVoiceNoticeInner(
   const stationKey = `${entry.stationMode || "main"}:${entry.stationRailId || "main"}`;
   const menuKey = voiceStationMenuKey(stationsPayload, entry);
   const branding = getBrandingSettings();
-  const snapshot = voiceNoticeSnapshot(
-    playback,
-    menuKey,
-    stationKey,
-    branding.radioDisplayName,
-  );
+  const now = Date.now();
+  const progress = resolveCardProgress(playback.timeInfo, now);
+  const heartCount =
+    playback.broadcastActive && playback.isLive && social && Number.isFinite(Number(social.heartCount))
+      ? Math.max(0, Math.round(Number(social.heartCount)))
+      : null;
+  const snapshot = [
+    voiceNoticeSnapshot(playback, menuKey, stationKey, branding.radioDisplayName),
+    progress
+      ? `${Math.floor(progress.positionMs / 1000)}/${Math.round(progress.durationMs / 1000)}`
+      : "no-time",
+    heartCount == null ? "no-hearts" : `hearts:${heartCount}`,
+  ].join("\u0000");
   if (snapshot === entry.lastNoticeSnapshot && entry.noticeMessageId) {
     return;
+  }
+
+  let cardBuffer = null;
+  try {
+    cardBuffer = await renderNowPlayingCard(
+      {
+        ...playback,
+        radioDisplayName: branding.radioDisplayName,
+        heartCount,
+        footerText: "",
+      },
+      { now, localOrigin: LOCAL_API_ORIGIN },
+    );
+  } catch (err) {
+    console.warn(
+      `⚠️ Relay bot: now-playing card render failed (guild ${guildId}):`,
+      err?.message || err,
+    );
   }
 
   const embed = buildVoiceNowPlayingEmbed({
@@ -768,7 +804,17 @@ async function syncGuildVoiceNoticeInner(
     );
   }
 
-  const payload = { embeds: [embed], components };
+  const makeCardFile = () =>
+    new AttachmentBuilder(cardBuffer, {
+      name: NOW_PLAYING_CARD_FILENAME,
+      description: "CollabFM Radio now playing",
+    });
+  const editPayload = () =>
+    cardBuffer
+      ? { content: "", embeds: [], components, files: [makeCardFile()], attachments: [] }
+      : { content: "", embeds: [embed], components, attachments: [] };
+  const sendPayload = () =>
+    cardBuffer ? { files: [makeCardFile()], components } : { embeds: [embed], components };
 
   try {
     const channel = await client.channels.fetch(entry.noticeTextChannelId);
@@ -781,7 +827,7 @@ async function syncGuildVoiceNoticeInner(
     if (entry.noticeMessageId) {
       try {
         const message = await channel.messages.fetch(entry.noticeMessageId);
-        await message.edit(payload);
+        await message.edit(editPayload());
         entry.lastNoticeSnapshot = snapshot;
         return;
       } catch (err) {
@@ -794,28 +840,32 @@ async function syncGuildVoiceNoticeInner(
       const existingNotice = await findCollabFmVoiceNoticeMessage(channel, botId);
       if (existingNotice) {
         entry.noticeMessageId = existingNotice.id;
-        await existingNotice.edit(payload);
+        await existingNotice.edit(editPayload());
         entry.lastNoticeSnapshot = snapshot;
         return;
       }
     }
 
-    const message = await channel.send(payload);
+    const message = await channel.send(sendPayload());
     entry.noticeMessageId = message.id;
     entry.lastNoticeSnapshot = snapshot;
   } catch (err) {
     console.warn(
-      `⚠️ Relay bot: failed to sync now-playing embed (guild ${guildId}):`,
+      `⚠️ Relay bot: failed to sync now-playing card (guild ${guildId}):`,
       err?.message || err,
     );
   }
 }
 
 async function refreshAllVoiceNotices(mainStatus, stationByRail, stationsPayload) {
+  let social = null;
+  try {
+    social = (await voiceApi.fetchNowPlayingSocial?.()) ?? null;
+  } catch {}
   for (const [guildId, entry] of relayConnections.entries()) {
-    await syncGuildVoiceNotice(guildId, entry, mainStatus, stationByRail, stationsPayload);
+    await syncGuildVoiceNotice(guildId, entry, mainStatus, stationByRail, stationsPayload, social);
   }
-  await fluxerVoiceBot.refreshNotices(mainStatus, stationByRail, stationsPayload);
+  await fluxerVoiceBot.refreshNotices(mainStatus, stationByRail, stationsPayload, social);
 }
 
 async function logDiscordStationSelection({
@@ -2027,7 +2077,7 @@ client.once("clientReady", async () => {
   const creds = loadVoiceCredentials();
   console.log(`🔗 Discord voice bot logged in as ${client.user.tag} (ID: ${client.user.id})`);
   if (creds.clientId) {
-    const inviteUrl = `https://discord.com/api/oauth2/authorize?client_id=${creds.clientId}&permissions=36700160&scope=bot%20applications.commands`;
+    const inviteUrl = `https://discord.com/api/oauth2/authorize?client_id=${creds.clientId}&permissions=3263552&scope=bot%20applications.commands`;
     console.log(`🔗 Bot invite URL: ${inviteUrl}`);
     console.log("   Invite this bot to whitelisted servers, then use /join and /station in a voice channel.");
   }

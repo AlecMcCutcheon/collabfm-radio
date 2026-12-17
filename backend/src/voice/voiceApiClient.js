@@ -145,6 +145,25 @@ export function createVoiceApiClient({
     }
   }
 
+  /** Current live track heart state (public endpoint used for the Fluxer card). */
+  async function fetchNowPlayingSocial() {
+    if (!webPort) return null;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 2500);
+    try {
+      const res = await fetch(`http://${host}:${webPort}/api/now-playing/social`, {
+        signal: controller.signal,
+        headers: { Accept: "application/json", Connection: "close" },
+      });
+      if (!res.ok) return null;
+      return await res.json();
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
   /** Heart the current track for a Discord or Fluxer user. */
   async function postTrackHeart({ platform = "discord", userId }) {
     if (!webPort) return { ok: false, error: "Radio server unavailable" };
@@ -202,6 +221,7 @@ export function createVoiceApiClient({
     fetchStationMetadata,
     fetchInternalSongInfo,
     fetchVoiceStations,
+    fetchNowPlayingSocial,
     postTrackHeart,
     postVoicePresence,
     logSongInfoFetchError,

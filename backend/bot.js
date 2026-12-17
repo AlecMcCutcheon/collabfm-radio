@@ -2507,6 +2507,70 @@ function normalizeTimeInfo(raw) {
   };
 }
 
+function sameTrackNameForTimeInfo(a, b) {
+  return String(a || "").trim().toLowerCase() === String(b || "").trim().toLowerCase();
+}
+
+/**
+ * Hold the position back by the admin offset so it matches what listeners
+ * hear, not what the player shows. Never below zero, never past the end.
+ */
+function holdTimeInfoForListeners(timeInfo) {
+  if (!timeInfo) return null;
+  let offsetMs = 0;
+  try {
+    offsetMs = Number(getAudioSettings().timeInfoOffsetMs) || 0;
+  } catch {}
+  if (offsetMs <= 0) return timeInfo;
+  const nearEnd = timeInfo.positionMs >= timeInfo.durationMs - 250;
+  return {
+    ...timeInfo,
+    positionMs: nearEnd
+      ? timeInfo.durationMs
+      : Math.max(0, Math.min(timeInfo.positionMs - offsetMs, timeInfo.durationMs)),
+  };
+}
+
+function normalizeStoredTrackTimeInfo(timeInfo) {
+  if (!timeInfo) return null;
+  const positionMs = Number(timeInfo.positionMs);
+  const durationMs = Number(timeInfo.durationMs);
+  if (!Number.isFinite(positionMs) || !Number.isFinite(durationMs) || durationMs <= 0) return null;
+  return {
+    positionMs: Math.max(0, Math.min(Math.round(positionMs), Math.round(durationMs))),
+    durationMs: Math.round(durationMs),
+    playing: timeInfo.playing === true,
+    at: Number(timeInfo.at) || Date.now(),
+  };
+}
+
+/** Stored playback position for a station rail, when the track still matches. */
+function readTimeInfoForRail(railId, title = null, artist = null) {
+  if (!railId) return null;
+  const entry = lastTrackTimeInfoByKey.get(`rail:${railId}`);
+  if (!entry) return null;
+  if (Date.now() - (entry.savedAt || 0) > TRACK_TIME_INFO_TTL_MS) return null;
+  if (title && !sameTrackNameForTimeInfo(entry.title, title)) return null;
+  if (artist && !sameTrackNameForTimeInfo(entry.artist, artist)) return null;
+  const normalized = normalizeStoredTrackTimeInfo(entry);
+  return normalized ? holdTimeInfoForListeners(normalized) : null;
+}
+
+/** Playback position for the voice bots: rail entry first, then matching stored metadata. */
+function readTimeInfoForPlayback(railId, title = null, artist = null) {
+  const byRail = readTimeInfoForRail(railId, title, artist);
+  if (byRail) return byRail;
+  for (const stored of nativeMetadataStore) {
+    const meta = stored?.metadata;
+    if (!meta?.timeInfo) continue;
+    if (title && !sameTrackNameForTimeInfo(meta.title, title)) continue;
+    if (artist && !sameTrackNameForTimeInfo(meta.artist, artist)) continue;
+    const normalized = normalizeStoredTrackTimeInfo(meta.timeInfo);
+    if (normalized) return holdTimeInfoForListeners(normalized);
+  }
+  return null;
+}
+
 function logNativeMetadataOnce(key, message, meta) {
   const sig = nativeMetadataContentSig(meta);
   if (lastLoggedNativeMetadataSig.get(key) === sig) return false;
@@ -3264,6 +3328,7 @@ http.createServer(async (req, res) => {
       artist: resolvedArtist,
       albumArtUrl: art,
       ...linkExtras,
+      timeInfo: readTimeInfoForPlayback(activeWsId, resolvedTitle, resolvedArtist),
       liveRailId: activeWsId,
       active: broadcastStatus.active,
       broadcasterDisplayName: broadcastStatus.broadcasterDisplayName,
@@ -3369,6 +3434,17 @@ http.createServer(async (req, res) => {
       }
 
       const stations = await Promise.all(railIds.map((railId) => resolveRailPlayback(railId)));
+      for (const station of stations) {
+        try {
+          station.timeInfo = readTimeInfoForPlayback(
+            station?.railId,
+            station?.title,
+            station?.artist,
+          );
+        } catch {
+          if (station) station.timeInfo = null;
+        }
+      }
       stations.forEach((station, index) => {
         logStationMetadataOnce(railIds[index], station);
       });
@@ -3783,27 +3859,8 @@ http.createServer(async (req, res) => {
     return null;
   }
 
-  /**
-   * Hold the position back by the admin offset so it matches what listeners
-   * hear, not what the player shows. Never below zero, never past the end.
-   */
   function currentTrackTimeInfo(title = null, artist = null) {
-    const timeInfo = readTrackTimeInfo(title, artist);
-    if (!timeInfo) return null;
-    let offsetMs = 0;
-    try {
-      offsetMs = Number(getAudioSettings().timeInfoOffsetMs) || 0;
-    } catch {}
-    if (offsetMs <= 0) return timeInfo;
-    // Near the end the player is about to switch tracks, so show the end instead
-    // of a position that stops short of it.
-    const nearEnd = timeInfo.positionMs >= timeInfo.durationMs - 250;
-    return {
-      ...timeInfo,
-      positionMs: nearEnd
-        ? timeInfo.durationMs
-        : Math.max(0, Math.min(timeInfo.positionMs - offsetMs, timeInfo.durationMs)),
-    };
+    return holdTimeInfoForListeners(readTrackTimeInfo(title, artist));
   }
 
   /**

@@ -1,16 +1,28 @@
 import { getSetting, setSetting } from "../db/index.js";
 import { VOICE_STATION_SELECT_PREFIX } from "./voiceStationSelect.js";
-import { FLUXER_NOTICE_FOOTER_PREFIX } from "./voiceNowPlayingEmbed.js";
+import { NOW_PLAYING_CARD_FILENAME, FLUXER_NOTICE_FOOTER_PREFIX } from "./voiceNowPlayingEmbed.js";
 import {
   getVoiceMessageCleanupSettings,
   isVoiceMessageCleanupEnabled,
   resolveCleanupTargets,
 } from "../voice/voiceMessageCleanupSettings.js";
 
+function hasNowPlayingCardAttachment(message) {
+  const attachments = message?.attachments;
+  if (!attachments) return false;
+  const list =
+    typeof attachments.values === "function"
+      ? [...attachments.values()]
+      : Array.isArray(attachments)
+        ? attachments
+        : [];
+  const prefix = NOW_PLAYING_CARD_FILENAME.replace(/\.png$/i, "");
+  return list.some((item) => String(item?.filename || "").startsWith(prefix));
+}
+
 export function isCollabFmVoiceNoticeMessage(message) {
   if (!message?.author?.bot) return false;
-  const embed = message.embeds?.[0];
-  if (!embed || embed.title !== "Now Playing") return false;
+  if (hasNowPlayingCardAttachment(message)) return true;
 
   const hasStationSelect = (message.components || []).some((row) =>
     (row.components || []).some((component) =>
@@ -18,8 +30,11 @@ export function isCollabFmVoiceNoticeMessage(message) {
     ),
   );
   if (hasStationSelect) return true;
+
+  const embed = message.embeds?.[0];
+  if (!embed || embed.title !== "Now Playing") return false;
   if (embed.footer?.text === "Switch station ↓") return true;
-  // Fluxer cards have no components, so they carry the command hint in the footer.
+  // Fluxer fallback embeds have no components, so they carry the command hint in the footer.
   return String(embed.footer?.text || "").startsWith(FLUXER_NOTICE_FOOTER_PREFIX);
 }
 

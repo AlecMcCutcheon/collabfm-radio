@@ -121,7 +121,7 @@ function voiceBotPayload() {
     },
     runtime,
     inviteUrl: voiceBot.clientId
-      ? `https://discord.com/api/oauth2/authorize?client_id=${encodeURIComponent(voiceBot.clientId)}&permissions=36700160&scope=bot%20applications.commands`
+      ? `https://discord.com/api/oauth2/authorize?client_id=${encodeURIComponent(voiceBot.clientId)}&permissions=3263552&scope=bot%20applications.commands`
       : null,
     note: runtime.mode === "external"
       ? "Voice bot runs as the collabfm-voice Docker service. Verify credentials here; restart that container to apply token changes."

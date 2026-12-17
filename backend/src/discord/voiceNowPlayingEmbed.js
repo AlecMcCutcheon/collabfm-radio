@@ -146,6 +146,9 @@ export function voiceNoticeSnapshot(
 /** Footer prefix that marks a now-playing card posted by the Fluxer bot. */
 export const FLUXER_NOTICE_FOOTER_PREFIX = "Commands: ";
 
+/** Attachment filename of the generated Fluxer now-playing image card. */
+export const NOW_PLAYING_CARD_FILENAME = "collabfm-now-playing.png";
+
 /**
  * Platform-neutral now-playing embed data (Discord APIEmbed / Fluxer RESTPostAPIEmbed shape).
  * The Discord bot wraps it in an EmbedBuilder; the Fluxer bot sends it as-is.

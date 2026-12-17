@@ -1117,7 +1117,7 @@ export function AdminPage() {
               </AdminField>
               <AdminField
                 label="Public site URL"
-                hint="HTTPS origin listeners use to reach CollabFM (e.g. https://radio.example.com). Required for Discord embed thumbnails and procedural cover art."
+                hint="HTTPS origin listeners use to reach CollabFM (e.g. https://radio.example.com). Required for voice bot cover art and track links."
               >
                 <AdminInput
                   className="font-mono text-xs"
@@ -1156,7 +1156,7 @@ export function AdminPage() {
             >
               <AdminField
                 label="What to remove"
-                hint="Now-playing embed is the live sync card with station selector. Slash replies are /join, /leave, and /station responses."
+                hint="Now-playing card is the live sync image with station selector. Slash replies are /join, /leave, and /station responses."
               >
                 <AdminSelect
                   value={voiceBot.messageCleanup?.targets ?? "all"}
@@ -1171,7 +1171,7 @@ export function AdminPage() {
                   }
                 >
                   <option value="off">Off — never auto-delete</option>
-                  <option value="sync_embed">Now-playing embed only</option>
+                  <option value="sync_embed">Now-playing card only</option>
                   <option value="slash_replies">Slash command replies only (/join, /leave, /station)</option>
                   <option value="all">All bot messages in scope</option>
                 </AdminSelect>

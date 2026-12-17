@@ -9,16 +9,22 @@
 
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { Client, Events } from "@fluxerjs/core";
+import { AttachmentBuilder, Client, Events } from "@fluxerjs/core";
 import { getSetting, setSetting, isFluxerGuildWhitelisted } from "../db/index.js";
 import { getFluxerBotConfig, normalizeFluxerPrefix } from "../settings/runtime.js";
 import { getBrandingSettings } from "../http/branding.js";
 import { credentialsFingerprint } from "../discord/verifyBot.js";
+import { resolveFluxerApiBase } from "./verifyBot.js";
 import {
   FLUXER_NOTICE_FOOTER_PREFIX,
   buildVoiceNowPlayingEmbedData,
   voiceNoticeSnapshot,
 } from "../discord/voiceNowPlayingEmbed.js";
+import {
+  NOW_PLAYING_CARD_FILENAME,
+  renderNowPlayingCard,
+  resolveCardProgress,
+} from "../voice/nowPlayingCard.js";
 import {
   deleteBotMessagesInChannel,
   findCollabFmVoiceNoticeMessage,
@@ -92,10 +98,12 @@ function isHeartEmojiName(name) {
  * @param {Function} options.resetRailPacing     clear the paced queue for a rail
  * @param {Function} options.getCurrentLiveRailId returns the current live rail id
  * @param {Function} options.onConnectionsChanged called when station/connections change
+ * @param {string} options.localOrigin main-server origin the bot can fetch art from
  */
 export function createFluxerVoiceBot({
   config,
   voiceApi,
+  localOrigin = "",
   buildPlaybackInfo,
   stationByLabelMap,
   resetRailPacing,
@@ -617,7 +625,14 @@ export function createFluxerVoiceBot({
   // -----------------
   // NOW-PLAYING NOTICE
   // -----------------
-  async function syncGuildNotice(guildId, entry, mainStatus, stationByRail, stationsPayload) {
+  async function syncGuildNotice(
+    guildId,
+    entry,
+    mainStatus,
+    stationByRail,
+    stationsPayload,
+    social = null,
+  ) {
     const prev = noticeLocks.get(guildId) || Promise.resolve();
     let release;
     const gate = new Promise((resolve) => {
@@ -627,7 +642,14 @@ export function createFluxerVoiceBot({
     noticeLocks.set(guildId, chain);
     try {
       await prev;
-      await syncGuildNoticeInner(guildId, entry, mainStatus, stationByRail, stationsPayload);
+      await syncGuildNoticeInner(
+        guildId,
+        entry,
+        mainStatus,
+        stationByRail,
+        stationsPayload,
+        social,
+      );
     } finally {
       release();
       if (noticeLocks.get(guildId) === chain) noticeLocks.delete(guildId);
@@ -645,26 +667,100 @@ export function createFluxerVoiceBot({
     } catch {}
   }
 
-  async function syncGuildNoticeInner(guildId, entry, mainStatus, stationByRail, stationsPayload) {
-    if (!entry?.noticeTextChannelId) return;
+  function presignedUploadsEnabled() {
+    try {
+      const features = client?.instance?.features;
+      if (features && typeof features.presigned_attachment_uploads === "boolean") {
+        return features.presigned_attachment_uploads;
+      }
+    } catch {}
+    return true;
+  }
 
-    const liveRailId = stationsPayload?.liveRailId ?? null;
-    const playback = buildPlaybackInfo(
-      entry,
-      mainStatus,
-      stationByRail,
-      stationByLabelMap(stationsPayload),
-      liveRailId,
-    );
-    const stationKey = `${entry.stationMode || "main"}:${entry.stationRailId || "main"}`;
-    const branding = getBrandingSettings();
-    const snapshot = voiceNoticeSnapshot(playback, "", stationKey, branding.radioDisplayName);
-    if (snapshot === entry.lastNoticeSnapshot && entry.noticeMessageId) {
-      return;
+  function errorStatus(err) {
+    return Number(err?.statusCode ?? err?.status ?? err?.httpStatus ?? 0);
+  }
+
+  function isMissingMessageError(err) {
+    if (errorStatus(err) === 404) return true;
+    const text = `${err?.code ?? ""} ${err?.message ?? ""}`;
+    return /10008|unknown message|message not found/i.test(text);
+  }
+
+  function isPresignedDisabledError(err) {
+    if (errorStatus(err) === 403) return true;
+    const text = `${err?.code ?? ""} ${err?.message ?? ""}`;
+    return /FEATURE_TEMPORARILY_DISABLED|presigned_attachment_uploads|presigned uploads?/i.test(text);
+  }
+
+  async function editMessageWithCard(channel, messageId, buffer) {
+    const cfg = getConfig();
+
+    // Preferred: pre-upload the PNG, then replace the message's attachment list.
+    if (typeof channel?.uploadAttachmentsForSend === "function" && presignedUploadsEnabled()) {
+      try {
+        const uploaded = await channel.uploadAttachmentsForSend([
+          {
+            id: 0,
+            filename: NOW_PLAYING_CARD_FILENAME,
+            data: buffer,
+            contentType: "image/png",
+          },
+        ]);
+        const attachments = (Array.isArray(uploaded) ? uploaded : [])
+          .map((item, index) => ({
+            id: item?.id ?? index,
+            filename: item?.filename || NOW_PLAYING_CARD_FILENAME,
+            uploadFilename: item?.upload_filename || item?.uploadFilename,
+            fileSize: item?.file_size ?? item?.fileSize ?? buffer.length,
+            contentType: item?.content_type || item?.contentType || "image/png",
+          }))
+          .filter((item) => item.uploadFilename);
+        if (attachments.length > 0) {
+          const message = await channel.messages.fetch(messageId);
+          return await message.edit({ content: "", embeds: [], attachments });
+        }
+      } catch (err) {
+        if (!isPresignedDisabledError(err)) throw err;
+      }
     }
 
-    const prefix = normalizeFluxerPrefix(getConfig().prefix);
-    const footerText = `${FLUXER_NOTICE_FOOTER_PREFIX}${prefix}join · ${prefix}station <name> · ${prefix}leave · react ${HEART_EMOJI} to heart`;
+    // Fallback for instances without presigned uploads: multipart PATCH, the same
+    // request shape as a file upload on message create.
+    const apiBase =
+      client?.instance?.endpoints?.api_public ||
+      (await resolveFluxerApiBase(cfg.instanceUrl));
+    const form = new FormData();
+    form.set(
+      "payload_json",
+      JSON.stringify({
+        content: "",
+        embeds: [],
+        attachments: [{ id: 0, filename: NOW_PLAYING_CARD_FILENAME }],
+      }),
+    );
+    form.append("files[0]", new Blob([buffer], { type: "image/png" }), NOW_PLAYING_CARD_FILENAME);
+    const res = await globalThis.fetch(
+      `${String(apiBase).replace(/\/+$/, "")}/v1/channels/${channel.id}/messages/${messageId}`,
+      {
+        method: "PATCH",
+        headers: {
+          Authorization: `Bot ${cfg.botToken}`,
+          Accept: "application/json",
+        },
+        body: form,
+      },
+    );
+    if (!res.ok) {
+      const text = await res.text().catch(() => "");
+      const err = new Error(`Fluxer card edit failed (HTTP ${res.status}): ${text.slice(0, 200)}`);
+      err.statusCode = res.status;
+      throw err;
+    }
+    return await channel.messages.fetch(messageId);
+  }
+
+  function buildFallbackEmbedPayload(playback, branding, footerText) {
     const embedData = buildVoiceNowPlayingEmbedData(
       {
         stationLabel: playback.stationLabel,
@@ -683,8 +779,85 @@ export function createFluxerVoiceBot({
       },
       { footerText },
     );
+    return { content: "", embeds: [embedData] };
+  }
 
-    const payload = { embeds: [embedData] };
+  async function editNoticeMessage(channel, messageId, cardBuffer, fallbackPayload) {
+    if (cardBuffer) {
+      return editMessageWithCard(channel, messageId, cardBuffer);
+    }
+    const message = await channel.messages.fetch(messageId);
+    await message.edit({ ...fallbackPayload, attachments: [] });
+    return message;
+  }
+
+  async function sendNoticeMessage(channel, cardBuffer, fallbackPayload) {
+    if (cardBuffer) {
+      const file = new AttachmentBuilder(cardBuffer, {
+        name: NOW_PLAYING_CARD_FILENAME,
+        description: "CollabFM Radio now playing",
+      });
+      return channel.send({ files: [file] });
+    }
+    return channel.send(fallbackPayload);
+  }
+
+  async function syncGuildNoticeInner(
+    guildId,
+    entry,
+    mainStatus,
+    stationByRail,
+    stationsPayload,
+    social = null,
+  ) {
+    if (!entry?.noticeTextChannelId) return;
+
+    const liveRailId = stationsPayload?.liveRailId ?? null;
+    const playback = buildPlaybackInfo(
+      entry,
+      mainStatus,
+      stationByRail,
+      stationByLabelMap(stationsPayload),
+      liveRailId,
+    );
+    const stationKey = `${entry.stationMode || "main"}:${entry.stationRailId || "main"}`;
+    const branding = getBrandingSettings();
+    const prefix = normalizeFluxerPrefix(getConfig().prefix);
+    const footerText = `${FLUXER_NOTICE_FOOTER_PREFIX}${prefix}join · ${prefix}station <name> · ${prefix}leave · react to heart`;
+    const now = Date.now();
+    const progress = resolveCardProgress(playback.timeInfo, now);
+    const heartCount =
+      playback.broadcastActive && playback.isLive && social && Number.isFinite(Number(social.heartCount))
+        ? Math.max(0, Math.round(Number(social.heartCount)))
+        : null;
+    const snapshot = [
+      voiceNoticeSnapshot(playback, "", stationKey, branding.radioDisplayName),
+      progress
+        ? `${Math.floor(progress.positionMs / 1000)}/${Math.round(progress.durationMs / 1000)}`
+        : "no-time",
+      heartCount == null ? "no-hearts" : `hearts:${heartCount}`,
+      footerText,
+    ].join("\u0000");
+    if (snapshot === entry.lastNoticeSnapshot && entry.noticeMessageId) {
+      return;
+    }
+
+    let cardBuffer = null;
+    try {
+      cardBuffer = await renderNowPlayingCard(
+        {
+          ...playback,
+          radioDisplayName: branding.radioDisplayName,
+          heartCount,
+          footerText,
+        },
+        { now, localOrigin },
+      );
+    } catch (err) {
+      console.warn(`⚠️ ${LOG}: card render failed (guild ${guildId}):`, err?.message || err);
+    }
+    const fallbackPayload = buildFallbackEmbedPayload(playback, branding, footerText);
+
     const channel = await fetchAnyChannel(entry.noticeTextChannelId);
     if (!channel) return;
     if (typeof channel.isTextBased === "function" && !channel.isTextBased()) return;
@@ -694,12 +867,17 @@ export function createFluxerVoiceBot({
     const botIdValue = botId();
     if (entry.noticeMessageId) {
       try {
-        const message = await channel.messages.fetch(entry.noticeMessageId);
-        await message.edit(payload);
+        const message = await editNoticeMessage(
+          channel,
+          entry.noticeMessageId,
+          cardBuffer,
+          fallbackPayload,
+        );
         entry.lastNoticeSnapshot = snapshot;
         await armHeartReaction(entry, message, playback);
         return;
-      } catch {
+      } catch (err) {
+        if (!isMissingMessageError(err)) throw err;
         entry.noticeMessageId = null;
         entry.heartReactedKey = null;
       }
@@ -708,25 +886,49 @@ export function createFluxerVoiceBot({
     if (botIdValue) {
       const existingNotice = await findCollabFmVoiceNoticeMessage(channel, botIdValue);
       if (existingNotice) {
-        entry.noticeMessageId = existingNotice.id;
-        await existingNotice.edit(payload);
-        entry.lastNoticeSnapshot = snapshot;
-        await armHeartReaction(entry, existingNotice, playback);
-        return;
+        try {
+          const message = await editNoticeMessage(
+            channel,
+            existingNotice.id,
+            cardBuffer,
+            fallbackPayload,
+          );
+          entry.noticeMessageId = message.id || existingNotice.id;
+          entry.lastNoticeSnapshot = snapshot;
+          await armHeartReaction(entry, message, playback);
+          return;
+        } catch (err) {
+          if (!isMissingMessageError(err)) throw err;
+          entry.noticeMessageId = null;
+        }
       }
     }
 
-    const message = await channel.send(payload);
+    const message = await sendNoticeMessage(channel, cardBuffer, fallbackPayload);
     entry.noticeMessageId = message.id;
     entry.lastNoticeSnapshot = snapshot;
     await armHeartReaction(entry, message, playback);
   }
 
-  async function refreshNotices(mainStatus, stationByRail, stationsPayload) {
+  async function refreshNotices(mainStatus, stationByRail, stationsPayload, sharedSocial = undefined) {
     if (!client || connections.size === 0) return;
+    let social = sharedSocial;
+    if (social === undefined) {
+      social = null;
+      try {
+        social = await voiceApi.fetchNowPlayingSocial?.();
+      } catch {}
+    }
     for (const [guildId, entry] of [...connections.entries()]) {
       try {
-        await syncGuildNotice(guildId, entry, mainStatus, stationByRail, stationsPayload);
+        await syncGuildNotice(
+          guildId,
+          entry,
+          mainStatus,
+          stationByRail,
+          stationsPayload,
+          social,
+        );
       } catch (err) {
         console.warn(
           `⚠️ ${LOG}: failed to sync now-playing card (guild ${guildId}):`,
