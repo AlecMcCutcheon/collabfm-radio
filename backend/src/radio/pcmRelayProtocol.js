@@ -3,6 +3,7 @@
 export const PCM_FRAME_BYTES = 3840;
 export const PCM_RELAY_MSG_PCM = 0x01;
 export const PCM_RELAY_MSG_LIVE_RAIL = 0x02;
+export const PCM_RELAY_MSG_METADATA = 0x03;
 export const MAIN_STATION_ID = "main";
 export const MAX_RAIL_ID_LEN = 128;
 
@@ -35,10 +36,20 @@ export function encodeLiveRailMessage(liveRailId) {
   return header;
 }
 
+/** Wake the relay bot so now-playing cards refresh as soon as the track changes. */
+export function encodeMetadataChangedMessage() {
+  const header = Buffer.allocUnsafe(3);
+  header[0] = PCM_RELAY_MSG_METADATA;
+  header.writeUInt16BE(0, 1);
+  return header;
+}
+
 export class PcmRelayDecoder {
   constructor(handlers = {}) {
     this.onPcmFrame = typeof handlers.onPcmFrame === "function" ? handlers.onPcmFrame : null;
     this.onLiveRail = typeof handlers.onLiveRail === "function" ? handlers.onLiveRail : null;
+    this.onMetadataChanged =
+      typeof handlers.onMetadataChanged === "function" ? handlers.onMetadataChanged : null;
     this.remainder = Buffer.alloc(0);
   }
 
@@ -81,6 +92,15 @@ export class PcmRelayDecoder {
           : null;
         try {
           this.onLiveRail?.(railId);
+        } catch {}
+        offset = headerEnd;
+        continue;
+      }
+
+      if (type === PCM_RELAY_MSG_METADATA) {
+        if (this.remainder.length < headerEnd) break;
+        try {
+          this.onMetadataChanged?.();
         } catch {}
         offset = headerEnd;
         continue;

@@ -65,6 +65,7 @@ import {
 import {
   encodePcmRelayFrame,
   encodeLiveRailMessage,
+  encodeMetadataChangedMessage,
   PCM_FRAME_BYTES as RELAY_PCM_FRAME_BYTES,
   PCM_RELAY_MSG_PCM,
 } from "./src/radio/pcmRelayProtocol.js";
@@ -1695,6 +1696,7 @@ async function updateDiscordBotFromMetadata(title, artist, isDisabled = false, b
       }
       // Voice bot (relay-bot.js) reads metadata via internalSongMirror + /internal/song-info
       syncInternalSongMirror();
+      notifyRelayMetadataChanged();
       if (
         !isDisabled &&
         displayTitle &&
@@ -2540,7 +2542,9 @@ function normalizeStoredTrackTimeInfo(timeInfo) {
     positionMs: Math.max(0, Math.min(Math.round(positionMs), Math.round(durationMs))),
     durationMs: Math.round(durationMs),
     playing: timeInfo.playing === true,
-    at: Number(timeInfo.at) || Date.now(),
+    // A missing sample time must not look fresh on every read, or the old
+    // track's progress would keep counting up forever.
+    at: Number(timeInfo.at) || 0,
   };
 }
 
@@ -2556,19 +2560,31 @@ function readTimeInfoForRail(railId, title = null, artist = null) {
   return normalized ? holdTimeInfoForListeners(normalized) : null;
 }
 
-/** Playback position for the voice bots: rail entry first, then matching stored metadata. */
+/** Playback position for the voice bots: rail entry first, then newest matching stored metadata. */
 function readTimeInfoForPlayback(railId, title = null, artist = null) {
   const byRail = readTimeInfoForRail(railId, title, artist);
   if (byRail) return byRail;
+
+  const railEntry = railId ? lastTrackTimeInfoByKey.get(`rail:${railId}`) : null;
+  const railSavedAt = Number(railEntry?.savedAt) || 0;
+  let best = null;
+  let bestTimestamp = -1;
   for (const stored of nativeMetadataStore) {
     const meta = stored?.metadata;
     if (!meta?.timeInfo) continue;
     if (title && !sameTrackNameForTimeInfo(meta.title, title)) continue;
     if (artist && !sameTrackNameForTimeInfo(meta.artist, artist)) continue;
-    const normalized = normalizeStoredTrackTimeInfo(meta.timeInfo);
-    if (normalized) return holdTimeInfoForListeners(normalized);
+    // Never resurrect a position from before the rail's latest track change.
+    if (railEntry && (Number(meta.timestamp) || 0) < railSavedAt) continue;
+    const timestamp = Number(meta.timestamp) || 0;
+    if (timestamp > bestTimestamp) {
+      best = meta;
+      bestTimestamp = timestamp;
+    }
   }
-  return null;
+  if (!best) return null;
+  const normalized = normalizeStoredTrackTimeInfo(best.timeInfo);
+  return normalized ? holdTimeInfoForListeners(normalized) : null;
 }
 
 function logNativeMetadataOnce(key, message, meta) {
@@ -2775,13 +2791,26 @@ function storeNativeMetadataByKey(key, metadata) {
 function getStoredNativeMetadataForRail(wsId) {
   if (!wsId) return null;
   const byRail = getStoredNativeMetadataByKey(nativeMetadataRailKey(wsId));
-  if (byRail) return byRail;
 
   const info = wsConnections.get(wsId);
-  if (!info?.userId) return null;
+  if (!info?.userId) return byRail;
   const broadcastName = String(info.broadcastName || "").trim() || null;
-  if (!broadcastName) return null;
-  return getStoredNativeMetadataForUser(info.userId, broadcastName);
+  const byUser = getStoredNativeMetadataForUser(info.userId, broadcastName);
+  if (!byRail) return byUser;
+  // The extension can post with a rail id that differs from the active rail.
+  // Prefer the newer record so the rail never stays on the previous track,
+  // but never borrow a record from a different source site.
+  const currentSite = info?.capabilities?.site ?? null;
+  const userMatchesSite =
+    !currentSite || !byUser?.sourceSite || byUser.sourceSite === currentSite;
+  if (
+    byUser &&
+    userMatchesSite &&
+    (Number(byUser.timestamp) || 0) > (Number(byRail.timestamp) || 0)
+  ) {
+    return byUser;
+  }
+  return byRail;
 }
 
 function resolveWsIdForMetadataPost(userId, { railId = null, broadcastName = null } = {}) {
@@ -2855,9 +2884,7 @@ function getNativeMetadataForActiveRail() {
   };
 
   if (wsId) {
-    const storedByRail = resolveStoredForDisplay(
-      getStoredNativeMetadataByKey(nativeMetadataRailKey(wsId)),
-    );
+    const storedByRail = resolveStoredForDisplay(getStoredNativeMetadataForRail(wsId));
     if (storedByRail && !isPlaceholderPlaybackTitle(storedByRail.title)) {
       return storedByRail;
     }
@@ -3797,7 +3824,18 @@ http.createServer(async (req, res) => {
     if (id) keys.push(`rail:${id}`);
     if (uid) keys.push(`user:${uid}`);
     if (!timeInfo) {
-      for (const key of keys) lastTrackTimeInfoByKey.delete(key);
+      // Keep a placeholder for the latest track so an older stored position for
+      // the same title (e.g. a repeated song) is never served as current.
+      const placeholder = {
+        positionMs: 0,
+        durationMs: 0,
+        playing: false,
+        at: 0,
+        title: metadata?.title || null,
+        artist: metadata?.artist || null,
+        savedAt: Date.now(),
+      };
+      for (const key of keys) lastTrackTimeInfoByKey.set(key, placeholder);
       return;
     }
     const entry = {
@@ -4245,6 +4283,7 @@ http.createServer(async (req, res) => {
               for (const railId of touchedRailIds) {
                 invalidateRailPlayback(railId);
               }
+              notifyRelayMetadataChanged();
             }
 
             if (unchanged) {
@@ -7530,6 +7569,14 @@ function forwardLiveRailToRelay(liveRailId) {
     forwardPcmRelayPacket(encodeLiveRailMessage(liveRailId));
   } catch (err) {
     console.error("❌ PCM relay live-rail encode error:", err?.message || err);
+  }
+}
+
+function notifyRelayMetadataChanged() {
+  try {
+    forwardPcmRelayPacket(encodeMetadataChangedMessage());
+  } catch (err) {
+    console.error("❌ PCM relay metadata-changed encode error:", err?.message || err);
   }
 }
 

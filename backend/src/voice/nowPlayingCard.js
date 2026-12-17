@@ -302,9 +302,12 @@ function buildLinkLine({ url, licenseUrl, licenseType, sourceLabel, sourceSite }
 // COVER ART FETCHING
 // -----------------
 const artCache = new Map();
+const artFailureCache = new Map();
+const artFetchInFlight = new Map();
 const ART_CACHE_TTL_MS = 10 * 60 * 1000;
+const ART_FAILURE_TTL_MS = 60 * 1000;
 const ART_CACHE_MAX = 24;
-const ART_FETCH_TIMEOUT_MS = 3500;
+const ART_FETCH_TIMEOUT_MS = 2000;
 const ART_MAX_BYTES = 8 * 1024 * 1024;
 
 /** Rewrite local/procedural art URLs to the main server origin the bot can reach. */
@@ -338,35 +341,67 @@ async function fetchArtworkBytes(albumArtUrl, localOrigin) {
   const cached = artCache.get(fetchUrl);
   if (cached && Date.now() - cached.ts < ART_CACHE_TTL_MS) return cached.bytes;
 
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), ART_FETCH_TIMEOUT_MS);
-    let res;
+  // A slow or unreachable cover URL must not add its timeout to every card
+  // refresh (which would back up the bot's update loop). Remember failures briefly.
+  const failedAt = artFailureCache.get(fetchUrl);
+  if (failedAt && Date.now() - failedAt < ART_FAILURE_TTL_MS) return null;
+
+  const rememberFailure = () => {
+    if (artFailureCache.size >= ART_CACHE_MAX) {
+      const oldestKey = artFailureCache.keys().next().value;
+      if (oldestKey) artFailureCache.delete(oldestKey);
+    }
+    artFailureCache.set(fetchUrl, Date.now());
+  };
+
+  const existingFetch = artFetchInFlight.get(fetchUrl);
+  if (existingFetch) return existingFetch;
+
+  const fetchPromise = (async () => {
     try {
-      res = await globalThis.fetch(fetchUrl, {
-        signal: controller.signal,
-        headers: { Accept: "image/avif,image/webp,image/png,image/jpeg,image/*;q=0.8" },
-      });
-    } finally {
-      clearTimeout(timer);
-    }
-    if (!res?.ok) return null;
-    const contentLength = Number(res.headers?.get?.("content-length") || 0);
-    if (contentLength > ART_MAX_BYTES) return null;
-    const arrayBuffer = await res.arrayBuffer();
-    if (!arrayBuffer || arrayBuffer.byteLength === 0 || arrayBuffer.byteLength > ART_MAX_BYTES) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), ART_FETCH_TIMEOUT_MS);
+      let res;
+      try {
+        res = await globalThis.fetch(fetchUrl, {
+          signal: controller.signal,
+          headers: { Accept: "image/avif,image/webp,image/png,image/jpeg,image/*;q=0.8" },
+        });
+      } finally {
+        clearTimeout(timer);
+      }
+      if (!res?.ok) {
+        rememberFailure();
+        return null;
+      }
+      const contentLength = Number(res.headers?.get?.("content-length") || 0);
+      if (contentLength > ART_MAX_BYTES) {
+        rememberFailure();
+        return null;
+      }
+      const arrayBuffer = await res.arrayBuffer();
+      if (!arrayBuffer || arrayBuffer.byteLength === 0 || arrayBuffer.byteLength > ART_MAX_BYTES) {
+        rememberFailure();
+        return null;
+      }
+      const bytes = Buffer.from(arrayBuffer);
+      if (artCache.size >= ART_CACHE_MAX) {
+        const oldestKey = artCache.keys().next().value;
+        if (oldestKey) artCache.delete(oldestKey);
+      }
+      artCache.set(fetchUrl, { bytes, ts: Date.now() });
+      artFailureCache.delete(fetchUrl);
+      return bytes;
+    } catch {
+      rememberFailure();
       return null;
+    } finally {
+      artFetchInFlight.delete(fetchUrl);
     }
-    const bytes = Buffer.from(arrayBuffer);
-    if (artCache.size >= ART_CACHE_MAX) {
-      const oldestKey = artCache.keys().next().value;
-      if (oldestKey) artCache.delete(oldestKey);
-    }
-    artCache.set(fetchUrl, { bytes, ts: Date.now() });
-    return bytes;
-  } catch {
-    return null;
-  }
+  })();
+
+  artFetchInFlight.set(fetchUrl, fetchPromise);
+  return fetchPromise;
 }
 
 async function loadCoverImage(data, localOrigin) {

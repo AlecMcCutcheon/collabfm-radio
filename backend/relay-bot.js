@@ -832,8 +832,7 @@ async function syncGuildVoiceNoticeInner(
 
     if (entry.noticeMessageId) {
       try {
-        const message = await channel.messages.fetch(entry.noticeMessageId);
-        await message.edit(editPayload());
+        await channel.messages.edit(entry.noticeMessageId, editPayload());
         entry.lastNoticeSnapshot = snapshot;
         return;
       } catch (err) {
@@ -868,10 +867,12 @@ async function refreshAllVoiceNotices(mainStatus, stationByRail, stationsPayload
   try {
     social = (await voiceApi.fetchNowPlayingSocial?.()) ?? null;
   } catch {}
+  const tasks = [];
   for (const [guildId, entry] of relayConnections.entries()) {
-    await syncGuildVoiceNotice(guildId, entry, mainStatus, stationByRail, stationsPayload, social);
+    tasks.push(syncGuildVoiceNotice(guildId, entry, mainStatus, stationByRail, stationsPayload, social));
   }
-  await fluxerVoiceBot.refreshNotices(mainStatus, stationByRail, stationsPayload, social);
+  tasks.push(fluxerVoiceBot.refreshNotices(mainStatus, stationByRail, stationsPayload, social));
+  await Promise.allSettled(tasks);
 }
 
 async function logDiscordStationSelection({
@@ -951,11 +952,23 @@ function applyDiscordPresence(activity) {
   client.ws.broadcast({ op: GatewayOpcodes.PresenceUpdate, d: packet });
 }
 
+let presenceRefreshInFlight = false;
+let presenceRefreshPending = false;
+
 async function updatePresenceFromBroadcastStatus() {
   if (!WEB_PORT && !MANAGED_VOICE_BOT) {
     console.error("⚠️ Relay bot: WEB_PORT not set in config.server.webPort; cannot update presence.");
     return;
   }
+
+  // Never let slow card edits stack up a queue of old snapshots. If a refresh
+  // is already running, remember that another one is needed and run it once
+  // more with fresh data as soon as the current one finishes.
+  if (presenceRefreshInFlight) {
+    presenceRefreshPending = true;
+    return;
+  }
+  presenceRefreshInFlight = true;
 
   try {
     const mainStatus = await fetchInternalSongInfo();
@@ -991,6 +1004,12 @@ async function updatePresenceFromBroadcastStatus() {
     await refreshAllVoiceNotices(mainStatus, stationByRail, stationsPayload);
   } catch (err) {
     logSongInfoFetchError(err);
+  } finally {
+    presenceRefreshInFlight = false;
+    if (presenceRefreshPending) {
+      presenceRefreshPending = false;
+      void updatePresenceFromBroadcastStatus();
+    }
   }
 }
 
@@ -1016,7 +1035,13 @@ const silentPcmFrame = Buffer.alloc(PCM_FRAME_BYTES);
 const pcmRelayDecoder = new PcmRelayDecoder({
   onPcmFrame: (railId, frame) => queueTaggedPcmForVoice(railId, frame),
   onLiveRail: (railId) => {
-    currentLiveRailId = railId || null;
+    const next = railId || null;
+    const changed = next !== currentLiveRailId;
+    currentLiveRailId = next;
+    if (changed) void updatePresenceFromBroadcastStatus();
+  },
+  onMetadataChanged: () => {
+    void updatePresenceFromBroadcastStatus();
   },
 });
 

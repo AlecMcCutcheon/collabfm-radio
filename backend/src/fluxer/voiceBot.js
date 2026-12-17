@@ -9,7 +9,7 @@
 
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { AttachmentBuilder, Client, Events } from "@fluxerjs/core";
+import { AttachmentBuilder, Client, Events, Routes } from "@fluxerjs/core";
 import { getSetting, setSetting, isFluxerGuildWhitelisted } from "../db/index.js";
 import { getFluxerBotConfig, normalizeFluxerPrefix } from "../settings/runtime.js";
 import { getBrandingSettings } from "../http/branding.js";
@@ -23,7 +23,6 @@ import {
 import {
   NOW_PLAYING_CARD_FILENAME,
   renderNowPlayingCard,
-  resolveCardProgress,
 } from "../voice/nowPlayingCard.js";
 import {
   deleteBotMessagesInChannel,
@@ -656,13 +655,21 @@ export function createFluxerVoiceBot({
     }
   }
 
-  async function armHeartReaction(entry, message, playback) {
+  async function armHeartReaction(entry, message, playback, channel = null) {
     if (!playback?.broadcastActive || !playback?.title) return;
     const key = `${playback.title || ""}\u0000${playback.artist || ""}`;
     if (entry.heartReactedKey === key) return;
-    if (typeof message?.react !== "function") return;
+    let target = message;
+    if (
+      typeof target?.react !== "function" &&
+      channel?.messages?.fetch &&
+      entry.noticeMessageId
+    ) {
+      target = await channel.messages.fetch(entry.noticeMessageId).catch(() => null);
+    }
+    if (typeof target?.react !== "function") return;
     try {
-      await message.react(HEART_EMOJI);
+      await target.react(HEART_EMOJI);
       entry.heartReactedKey = key;
     } catch {}
   }
@@ -717,8 +724,19 @@ export function createFluxerVoiceBot({
           }))
           .filter((item) => item.uploadFilename);
         if (attachments.length > 0) {
-          const message = await channel.messages.fetch(messageId);
-          return await message.edit({ content: "", embeds: [], attachments });
+          // Patch directly instead of fetching the message first; the extra GET
+          // doubled the request count on every 5s card refresh.
+          const wireAttachments = attachments.map((item) => ({
+            id: item.id,
+            filename: item.filename,
+            upload_filename: item.uploadFilename,
+            file_size: item.fileSize,
+            content_type: item.contentType,
+          }));
+          const data = await client.rest.patch(Routes.channelMessage(channel.id, messageId), {
+            body: { content: "", embeds: [], attachments: wireAttachments },
+          });
+          return { id: data?.id || messageId };
         }
       } catch (err) {
         if (!isPresignedDisabledError(err)) throw err;
@@ -757,7 +775,7 @@ export function createFluxerVoiceBot({
       err.statusCode = res.status;
       throw err;
     }
-    return await channel.messages.fetch(messageId);
+    return { id: messageId };
   }
 
   function buildFallbackEmbedPayload(playback, branding, footerText) {
@@ -825,17 +843,14 @@ export function createFluxerVoiceBot({
     const prefix = normalizeFluxerPrefix(getConfig().prefix);
     const footerText = `${FLUXER_NOTICE_FOOTER_PREFIX}${prefix}join · ${prefix}station <name> · ${prefix}leave · react to heart`;
     const now = Date.now();
-    const progress = resolveCardProgress(playback.timeInfo, now);
     const heartCount =
       playback.broadcastActive && playback.isLive && social && Number.isFinite(Number(social.heartCount))
         ? Math.max(0, Math.round(Number(social.heartCount)))
         : null;
+    // Fluxer's client flickers when a card image is replaced, so only edit the
+    // message when the track or station changes. No progress/time updates.
     const snapshot = [
       voiceNoticeSnapshot(playback, "", stationKey, branding.radioDisplayName),
-      progress
-        ? `${Math.floor(progress.positionMs / 1000)}/${Math.round(progress.durationMs / 1000)}`
-        : "no-time",
-      heartCount == null ? "no-hearts" : `hearts:${heartCount}`,
       footerText,
     ].join("\u0000");
     if (snapshot === entry.lastNoticeSnapshot && entry.noticeMessageId) {
@@ -847,6 +862,7 @@ export function createFluxerVoiceBot({
       cardBuffer = await renderNowPlayingCard(
         {
           ...playback,
+          timeInfo: null,
           radioDisplayName: branding.radioDisplayName,
           heartCount,
           footerText,
@@ -874,7 +890,7 @@ export function createFluxerVoiceBot({
           fallbackPayload,
         );
         entry.lastNoticeSnapshot = snapshot;
-        await armHeartReaction(entry, message, playback);
+        await armHeartReaction(entry, message, playback, channel);
         return;
       } catch (err) {
         if (!isMissingMessageError(err)) throw err;
@@ -895,7 +911,7 @@ export function createFluxerVoiceBot({
           );
           entry.noticeMessageId = message.id || existingNotice.id;
           entry.lastNoticeSnapshot = snapshot;
-          await armHeartReaction(entry, message, playback);
+          await armHeartReaction(entry, message, playback, channel);
           return;
         } catch (err) {
           if (!isMissingMessageError(err)) throw err;
@@ -907,7 +923,7 @@ export function createFluxerVoiceBot({
     const message = await sendNoticeMessage(channel, cardBuffer, fallbackPayload);
     entry.noticeMessageId = message.id;
     entry.lastNoticeSnapshot = snapshot;
-    await armHeartReaction(entry, message, playback);
+    await armHeartReaction(entry, message, playback, channel);
   }
 
   async function refreshNotices(mainStatus, stationByRail, stationsPayload, sharedSocial = undefined) {
@@ -919,7 +935,7 @@ export function createFluxerVoiceBot({
         social = await voiceApi.fetchNowPlayingSocial?.();
       } catch {}
     }
-    for (const [guildId, entry] of [...connections.entries()]) {
+    const tasks = [...connections.entries()].map(async ([guildId, entry]) => {
       try {
         await syncGuildNotice(
           guildId,
@@ -935,7 +951,8 @@ export function createFluxerVoiceBot({
           err?.message || err,
         );
       }
-    }
+    });
+    await Promise.allSettled(tasks);
   }
 
   async function pruneStaleNotices(isGuildProtected) {

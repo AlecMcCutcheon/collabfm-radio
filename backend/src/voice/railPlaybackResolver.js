@@ -101,14 +101,32 @@ export function createRailPlaybackResolver({
     };
 
     const native = getStoredNativeMetadataForRail?.(railId);
+    const nativeTitle = normalizeText(native?.title);
+    const nativeArtist = normalizeText(native?.artist);
+    // The stored native record is written on every metadata POST, so it is the
+    // freshest source for the active rail. Do not let the 4s web-UI stabilization
+    // copy (or a lagging currentSong) overwrite it with the previous track.
+    const hasFreshNative =
+      !!native &&
+      !native.policyPending &&
+      !!nativeTitle &&
+      !!nativeArtist &&
+      !isPlaceholderPlaybackTitle(nativeTitle);
+
     if (native) {
-      title = normalizeText(native.title) ?? title;
-      artist = normalizeText(native.artist) ?? artist;
-      albumArtUrl = normalizeArtUrl(native.albumArt) ?? albumArtUrl;
+      title = nativeTitle ?? title;
+      artist = nativeArtist ?? artist;
+      const nativeArt = normalizeArtUrl(native.albumArt);
+      if (nativeArt) {
+        albumArtUrl = nativeArt;
+      } else if (hasFreshNative) {
+        // Never carry the previous track's cover art onto a new track.
+        albumArtUrl = null;
+      }
       mergeLinkFields(linkFields, pickLinkFields(native));
     }
 
-    if (railId === activeWsId) {
+    if (railId === activeWsId && !hasFreshNative) {
       const stable = getLiveStabilizedMetadata?.();
       if (stable) {
         title = normalizeText(stable.title) ?? title;

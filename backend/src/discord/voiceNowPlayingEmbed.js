@@ -136,6 +136,7 @@ export function voiceNoticeSnapshot(
     playback.licenseUrl || "",
     playback.licenseType || "",
     playback.sourceLabel || "",
+    playback.sourceSite || "",
     playback.broadcastActive ? "1" : "0",
     playback.isLive ? "1" : "0",
     menuKey,
