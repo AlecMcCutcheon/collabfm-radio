@@ -3528,7 +3528,8 @@ http.createServer(async (req, res) => {
         res.end(JSON.stringify({ error: "guildId required" }));
         return;
       }
-      touchDiscordBotPresence(body.connectionId || `voice:${guildId}`, {
+      touchDiscordBotPresence(body.connectionId || body.id || `voice:${guildId}`, {
+        platform: body.platform,
         guildId,
         guildName: body.guildName,
         channelId: body.channelId,

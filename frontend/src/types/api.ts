@@ -364,6 +364,7 @@ export interface PresenceMember {
 
 export interface DiscordBotConnection {
   id: string;
+  platform?: "discord" | "fluxer" | string;
   guildId: string | null;
   guildName: string;
   channelId: string | null;
@@ -386,7 +387,7 @@ export interface PresenceRoster {
   totalCount: number;
   stageCount?: number;
   botConnectionCount?: number;
-  /** Discord voice bots following main/live (included in listeningCount). */
+  /** Voice bots following main/live (included in listeningCount). */
   mainStationBotCount?: number;
 }
 

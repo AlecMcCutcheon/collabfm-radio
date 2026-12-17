@@ -265,7 +265,7 @@ export function RadioPanel({
             title="See who is listening, online, and on stage"
           >
             <span className="sr-only">Open listener roster</span>
-            <span className="inline-flex items-center gap-1.5" title="Listening (site + Discord on main station)">
+            <span className="inline-flex items-center gap-1.5" title="Listening (site + voice bots on main station)">
               <Headphones className="w-4 h-4 shrink-0 text-radio-accent" />
               <span className="text-sm font-semibold leading-none text-white">
                 {listenerCountLabel}
@@ -283,7 +283,7 @@ export function RadioPanel({
                 {stageCountLabel}
               </span>
             </span>
-            <span className="inline-flex items-center gap-1.5" title="Discord voice bots (any station)">
+            <span className="inline-flex items-center gap-1.5" title="Voice bots (any station)">
               <Bot className="w-4 h-4 shrink-0 text-indigo-300" />
               <span className="text-sm font-semibold leading-none text-white">
                 {botConnectionCountLabel}

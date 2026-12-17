@@ -108,6 +108,7 @@ export function createFluxerVoiceBot({
   resetRailPacing,
   getCurrentLiveRailId,
   onConnectionsChanged = () => {},
+  onHeartChanged = () => {},
 }) {
   /** @type {Map<string, object>} guildId -> connection entry */
   const connections = new Map();
@@ -844,13 +845,14 @@ export function createFluxerVoiceBot({
     const footerText = `${FLUXER_NOTICE_FOOTER_PREFIX}${prefix}join · ${prefix}station <name> · ${prefix}leave · react to heart`;
     const now = Date.now();
     const heartCount =
-      playback.broadcastActive && playback.isLive && social && Number.isFinite(Number(social.heartCount))
+      playback.broadcastActive && playback.title && social && Number.isFinite(Number(social.heartCount))
         ? Math.max(0, Math.round(Number(social.heartCount)))
         : null;
     // Fluxer's client flickers when a card image is replaced, so only edit the
-    // message when the track or station changes. No progress/time updates.
+    // message when the track/station or heart count changes. No progress/time updates.
     const snapshot = [
       voiceNoticeSnapshot(playback, "", stationKey, branding.radioDisplayName),
+      heartCount == null ? "no-hearts" : `hearts:${heartCount}`,
       footerText,
     ].join("\u0000");
     if (snapshot === entry.lastNoticeSnapshot && entry.noticeMessageId) {
@@ -1115,6 +1117,7 @@ export function createFluxerVoiceBot({
       await replyTo(message, `❌ ${result?.error || "Could not heart this track."}`);
       return;
     }
+    onHeartChanged();
     const label =
       result.title && result.artist
         ? `**${result.title}** by ${result.artist}`
@@ -1200,6 +1203,8 @@ export function createFluxerVoiceBot({
           `⚠️ ${LOG}: heart reaction failed (guild ${matched.guildId}):`,
           result?.error || "unknown error",
         );
+      } else {
+        onHeartChanged();
       }
     } catch (err) {
       console.warn(`⚠️ ${LOG}: heart reaction handler error:`, err?.message || err);

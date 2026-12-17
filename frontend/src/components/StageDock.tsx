@@ -48,8 +48,8 @@ function DiscordBotTuneBadge({ count }: { count: number }) {
   return (
     <span
       className="absolute -top-1.5 -right-1.5 z-50 min-w-[1.25rem] h-5 px-1 rounded-full bg-indigo-400/10 border border-indigo-300/30 text-indigo-200 text-[10px] font-bold leading-none inline-flex items-center justify-center shadow-md pointer-events-none"
-      aria-label={`${count} Discord voice ${count === 1 ? "connection" : "connections"} tuned in`}
-      title={`${count} Discord ${count === 1 ? "server" : "servers"} tuned in`}
+      aria-label={`${count} voice bot ${count === 1 ? "connection" : "connections"} tuned in`}
+      title={`${count} voice bot ${count === 1 ? "connection" : "connections"} tuned in`}
     >
       {label}
     </span>

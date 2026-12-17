@@ -71,6 +71,7 @@ export function touchDiscordBotPresence(connectionId, fields = {}) {
   const stationMode = fields.stationMode === "dj" ? "dj" : "main";
   const entry = {
     id,
+    platform: fields.platform === "fluxer" ? "fluxer" : "discord",
     guildId: fields.guildId ? String(fields.guildId) : null,
     guildName: fields.guildName ? String(fields.guildName).slice(0, 100) : "Discord server",
     channelId: fields.channelId ? String(fields.channelId) : null,
@@ -163,11 +164,49 @@ function activeStoredDiscordBotConnections(now = Date.now()) {
         const stationMode = connection.stationMode === "dj" ? "dj" : "main";
         return {
           id: String(connection.id || `${connection.guildId}:${connection.channelId}`),
+          platform: "discord",
           guildId: connection.guildId ? String(connection.guildId) : null,
           guildName: connection.guildName ? String(connection.guildName) : "Discord server",
           channelId: connection.channelId ? String(connection.channelId) : null,
           channelName: connection.channelName ? String(connection.channelName) : "Voice channel",
           botName: connection.botName ? String(connection.botName) : "Discord bot",
+          connectedAt: connection.connectedAt ?? Number(connection.lastSeen || now),
+          lastSeen: Number(connection.lastSeen || now),
+          stationMode,
+          stationRailId:
+            stationMode === "dj" && connection.stationRailId
+              ? String(connection.stationRailId)
+              : null,
+          stationLabel: connection.stationLabel
+            ? String(connection.stationLabel)
+            : stationMode === "dj"
+              ? "DJ station"
+              : "Main station",
+        };
+      });
+  } catch {
+    return [];
+  }
+}
+
+function activeStoredFluxerBotConnections(now = Date.now()) {
+  try {
+    const fluxerBot = getSetting("fluxerBot", {});
+    const connections = Array.isArray(fluxerBot.activeConnections)
+      ? fluxerBot.activeConnections
+      : [];
+    return connections
+      .filter((connection) => now - Number(connection.lastSeen || 0) <= DISCORD_BOT_CONNECTION_STALE_MS)
+      .map((connection) => {
+        const stationMode = connection.stationMode === "dj" ? "dj" : "main";
+        return {
+          id: String(connection.id || `fluxer:${connection.guildId}:${connection.channelId}`),
+          platform: "fluxer",
+          guildId: connection.guildId ? String(connection.guildId) : null,
+          guildName: connection.guildName ? String(connection.guildName) : "Fluxer server",
+          channelId: connection.channelId ? String(connection.channelId) : null,
+          channelName: connection.channelName ? String(connection.channelName) : "Voice channel",
+          botName: connection.botName ? String(connection.botName) : "Fluxer bot",
           connectedAt: connection.connectedAt ?? Number(connection.lastSeen || now),
           lastSeen: Number(connection.lastSeen || now),
           stationMode,
@@ -196,6 +235,9 @@ function listDiscordBotConnections(now = Date.now()) {
 
   const byId = new Map();
   for (const connection of activeStoredDiscordBotConnections(now)) {
+    byId.set(connection.id, connection);
+  }
+  for (const connection of activeStoredFluxerBotConnections(now)) {
     byId.set(connection.id, connection);
   }
   for (const connection of discordBotConnections.values()) {

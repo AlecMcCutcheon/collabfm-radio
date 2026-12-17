@@ -93,6 +93,7 @@ function voiceConnectionPayload(guildId, info) {
   const stationMode = info?.stationMode === "dj" ? "dj" : "main";
   return {
     id: `voice:${guildId}`,
+    platform: "discord",
     guildId: String(guildId),
     guildName: info.guildName || "Discord server",
     channelId: String(info.channelId || ""),
@@ -342,6 +343,9 @@ const fluxerVoiceBot = createFluxerVoiceBot({
   resetRailPacing: (railId) => resetRailPacingForRail(railId),
   getCurrentLiveRailId: () => currentLiveRailId,
   onConnectionsChanged: () => {
+    void updatePresenceFromBroadcastStatus();
+  },
+  onHeartChanged: () => {
     void updatePresenceFromBroadcastStatus();
   },
 });
@@ -745,7 +749,7 @@ async function syncGuildVoiceNoticeInner(
   const now = Date.now();
   const progress = resolveCardProgress(playback.timeInfo, now);
   const heartCount =
-    playback.broadcastActive && playback.isLive && social && Number.isFinite(Number(social.heartCount))
+    playback.broadcastActive && playback.title && social && Number.isFinite(Number(social.heartCount))
       ? Math.max(0, Math.round(Number(social.heartCount)))
       : null;
   const snapshot = [
@@ -1789,6 +1793,7 @@ client.on("interactionCreate", async (interaction) => {
       const content = result.duplicate
         ? `You've already hearted ${trackLabel}.`
         : `❤️ Hearted ${trackLabel}!`;
+      void updatePresenceFromBroadcastStatus();
       await interaction.reply({ content, ephemeral: true });
     } catch (err) {
       console.warn("⚠️ Voice heart button failed:", err?.message || err);
@@ -2192,7 +2197,7 @@ setInterval(() => {
 setInterval(() => {
   touchVoiceBotHeartbeat();
   persistVoiceBotConnections();
-  fluxerVoiceBot.touchHeartbeat();
+  fluxerVoiceBot.persistConnections();
 }, 30000);
 setInterval(() => {
   reconcileVoiceConnections("voice connection watchdog");

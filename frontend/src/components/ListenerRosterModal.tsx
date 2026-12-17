@@ -139,6 +139,12 @@ function RosterSection({
 }
 
 function BotConnectionRow({ connection }: { connection: DiscordBotConnection }) {
+  const platformLabel =
+    connection.platform === "fluxer"
+      ? "Fluxer"
+      : connection.platform === "discord"
+        ? "Discord"
+        : "Bot";
   return (
     <li className="flex items-center gap-3 rounded-xl px-2 py-2">
       <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-indigo-300/30 bg-indigo-400/10 text-indigo-200">
@@ -150,7 +156,7 @@ function BotConnectionRow({ connection }: { connection: DiscordBotConnection }) 
             {connection.guildName}
           </span>
           <span className="shrink-0 text-[10px] font-semibold uppercase tracking-wide text-indigo-200">
-            Bot
+            {platformLabel}
           </span>
         </div>
         <p className="text-xs text-gray-400 truncate">
@@ -170,11 +176,11 @@ function BotConnectionSection({ connections }: { connections: DiscordBotConnecti
       <div className="flex items-center gap-2 mb-2">
         <Bot className="w-4 h-4 text-indigo-300" />
         <h4 className="text-sm font-semibold text-white">
-          Discord voice <span className="text-gray-400 font-normal">({connections.length})</span>
+          Voice bots <span className="text-gray-400 font-normal">({connections.length})</span>
         </h4>
       </div>
       {connections.length === 0 ? (
-        <p className="text-sm text-gray-500 px-1">No Discord voice bot connections right now.</p>
+        <p className="text-sm text-gray-500 px-1">No voice bot connections right now.</p>
       ) : (
         <ul className="space-y-0.5">
           {connections.map((connection) => (
