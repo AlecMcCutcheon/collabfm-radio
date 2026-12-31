@@ -359,11 +359,6 @@ export function RadioPanel({
               <p className="text-sm sm:text-xl font-semibold text-radio-green opacity-80 truncate">
                 {player.metadata.artist}
               </p>
-              {player.metadata.url ? (
-                <span hidden data-track-url={player.metadata.url} aria-hidden="true">
-                  {player.metadata.url}
-                </span>
-              ) : null}
               {player.metadata.url || player.metadata.licenseUrl ? (
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 mt-1.5 min-w-0">
                   {player.metadata.url ? (
@@ -426,6 +421,13 @@ export function RadioPanel({
                 </span>
               </button>
             )}
+            {player.metadata.url ? (
+              <span className="downtify-song-download contents" data-track-url={player.metadata.url}>
+                <span hidden aria-hidden="true" data-track-url={player.metadata.url}>
+                  {player.metadata.url}
+                </span>
+              </span>
+            ) : null}
           </div>
         ) : showIdleBroadcast ? (
           <div className="flex w-full items-center gap-6">
