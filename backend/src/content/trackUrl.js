@@ -7,6 +7,14 @@ const YOUTUBE_HOSTS = new Set([
   "www.youtu.be",
 ]);
 
+const SPOTIFY_HOSTS = new Set(["open.spotify.com", "play.spotify.com"]);
+const SOUNDCLOUD_HOSTS = new Set([
+  "soundcloud.com",
+  "www.soundcloud.com",
+  "m.soundcloud.com",
+  "on.soundcloud.com",
+]);
+
 /**
  * Remove playlist and tracking parameters from YouTube links so the stored
  * song URL points at one video only. Non-YouTube URLs pass through unchanged.
@@ -21,6 +29,10 @@ export function normalizeTrackUrl(raw) {
     return text;
   }
   const host = url.hostname.toLowerCase();
+  if (SPOTIFY_HOSTS.has(host) || SOUNDCLOUD_HOSTS.has(host)) {
+    // Drop share and tracking query parameters.
+    return `${url.origin}${url.pathname}`;
+  }
   if (!YOUTUBE_HOSTS.has(host)) return text;
 
   if (host === "youtu.be" || host === "www.youtu.be") {

@@ -6,6 +6,8 @@ const SOURCE_LABELS = {
   "youtube.com": "YouTube",
   "m.youtube.com": "YouTube",
   "youtu.be": "YouTube",
+  "open.spotify.com": "Spotify",
+  "play.spotify.com": "Spotify",
   "soundcloud.com": "SoundCloud",
   "media.ibroadcast.com": "iBroadcast",
 };
