@@ -12,6 +12,7 @@ import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
 import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
+import { normalizeTrackUrl } from "./src/content/trackUrl.js";
 import {
   CONTENT_POLICY_MUTED_TITLE,
   CONTENT_POLICY_MUTED_ARTIST,
@@ -4079,7 +4080,8 @@ http.createServer(async (req, res) => {
               typeof licenseType === "string" ? licenseType.trim() : "";
             const normalizedLicenseUrl =
               typeof licenseUrl === "string" ? licenseUrl.trim() : "";
-            const normalizedTrackUrl = typeof url === "string" ? url.trim() : "";
+            const normalizedTrackUrl =
+              typeof url === "string" ? normalizeTrackUrl(url) : "";
             const normalizedSourceLabel =
               typeof sourceLabel === "string" ? sourceLabel.trim() : "";
 
@@ -4498,7 +4500,9 @@ http.createServer(async (req, res) => {
 
       const trackLicenseType = usingNativeMetadata ? nativeMetadata?.licenseType || null : null;
       const trackLicenseUrl = usingNativeMetadata ? nativeMetadata?.licenseUrl || null : null;
-      const nativeTrackUrl = usingNativeMetadata ? nativeMetadata?.url || null : null;
+      const nativeTrackUrl = usingNativeMetadata
+        ? normalizeTrackUrl(nativeMetadata?.url || "") || null
+        : null;
       const nativeSourceSite = usingNativeMetadata ? nativeMetadata?.sourceSite || null : null;
       const nativeSourceLabel = usingNativeMetadata ? nativeMetadata?.sourceLabel || null : null;
       out.title = title;
