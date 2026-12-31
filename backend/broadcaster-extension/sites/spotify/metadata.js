@@ -29,12 +29,56 @@
     return null;
   }
 
-  function currentTrackId() {
-    const fromLocation = trackIdFromUrl(location.href);
-    if (fromLocation) return fromLocation;
+  const ROW_SELECTORS = [
+    '[data-testid="tracklist-row"]',
+    '[role="row"]',
+  ];
 
-    // On album, playlist or artist pages the URL is not a track. The now
-    // playing bar still links to the playing song when it is a track link.
+  function isPlayingRow(row) {
+    // Spotify marks the playing row with a green equaliser icon, a pause
+    // button, or a "now playing" label.
+    if (!row?.querySelector) return false;
+    const markers = [
+      'img[src*="equaliser"]',
+      'img[src*="equalizer"]',
+      '[data-testid="playing-indicator"]',
+      '[aria-label="Now playing"]',
+      'button[aria-label="Pause"]',
+      'button[aria-label="Pause song"]',
+    ];
+    for (const selector of markers) {
+      if (row.querySelector(selector)) return true;
+    }
+    return false;
+  }
+
+  function trackIdFromRow(row) {
+    if (!isPlayingRow(row)) return null;
+    const links = row.querySelectorAll('a[href*="/track/"]');
+    for (const link of links) {
+      const id = trackIdFromUrl(link.href);
+      if (id) return id;
+    }
+    return null;
+  }
+
+  function trackIdFromPlayingRow() {
+    for (const selector of ROW_SELECTORS) {
+      for (const row of document.querySelectorAll(selector)) {
+        const id = trackIdFromRow(row);
+        if (id) return id;
+      }
+    }
+    return null;
+  }
+
+  function currentTrackId() {
+    // On album, playlist or search pages the URL is not a track. The playing
+    // row in the list shows the song that is actually playing.
+    const fromRow = trackIdFromPlayingRow();
+    if (fromRow) return fromRow;
+
+    // The now playing bar also links to the playing song when it is a track.
     const selectors = [
       '[data-testid="now-playing-widget"] a[href*="/track/"]',
       '[data-testid="now-playing-bar"] a[href*="/track/"]',
@@ -46,6 +90,9 @@
         if (id) return id;
       }
     }
+
+    const fromLocation = trackIdFromUrl(location.href);
+    if (fromLocation) return fromLocation;
     return null;
   }
 
