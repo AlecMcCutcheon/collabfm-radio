@@ -14,6 +14,7 @@ export const CONTENT_SCRIPT_FILES = [
   "sites/jamendo/mediaControls.js",
   "sites/youtube-music/mediaControls.js",
   "sites/youtube-music/timeInfo.js",
+  "sites/youtube-music/metadata.js",
   "sites/soundcloud/mediaControls.js",
   "sites/ibroadcast/mediaControls.js",
   "sites/registry.js",
@@ -23,6 +24,9 @@ export const CONTENT_SCRIPT_FILES = [
 /** Host match patterns for manifest content_scripts (document in sites/CONTRIBUTING.md). */
 export const CONTENT_SCRIPT_MATCHES = [
   "https://music.youtube.com/*",
+  "https://www.youtube.com/*",
+  "https://youtube.com/*",
+  "https://m.youtube.com/*",
   "https://soundcloud.com/*",
   "https://ncs.io/*",
   "https://*.ncs.io/*",

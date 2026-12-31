@@ -334,7 +334,38 @@ export function resolveArtFetchUrl(albumArtUrl, localOrigin = "") {
   }
 }
 
+function decodeInlineDataImage(value) {
+  const text = String(value || "").trim();
+  if (!/^data:image\//i.test(text)) return null;
+  const comma = text.indexOf(",");
+  if (comma < 0) return null;
+  const meta = text.slice(5, comma).toLowerCase();
+  const payload = text.slice(comma + 1);
+  let bytes;
+  try {
+    if (meta.split(";").includes("base64")) {
+      const normalized = payload.replace(/\s+/g, "");
+      if (!normalized || normalized.length > Math.ceil((ART_MAX_BYTES * 4) / 3) + 8) return null;
+      bytes = Buffer.from(normalized, "base64");
+    } else {
+      const decoded = decodeURIComponent(payload);
+      if (Buffer.byteLength(decoded) > ART_MAX_BYTES) return null;
+      bytes = Buffer.from(decoded, "utf8");
+    }
+  } catch {
+    return null;
+  }
+  if (!bytes.length || bytes.length > ART_MAX_BYTES) return null;
+  return bytes;
+}
+
 async function fetchArtworkBytes(albumArtUrl, localOrigin) {
+  // Generic Media Session sites often hand the extension blob URLs; the
+  // extension converts those to data:image URLs so they work in the browser.
+  // Discord and Fluxer cannot fetch data: URLs themselves, so decode them here.
+  const inlineBytes = decodeInlineDataImage(albumArtUrl);
+  if (inlineBytes) return inlineBytes;
+
   const fetchUrl = resolveArtFetchUrl(albumArtUrl, localOrigin);
   if (!fetchUrl) return null;
 

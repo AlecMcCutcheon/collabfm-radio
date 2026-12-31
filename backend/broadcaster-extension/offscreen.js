@@ -877,7 +877,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         const trackChanged = !lastSentMetadata ||
           lastSentMetadata.title !== metadata.title ||
           lastSentMetadata.artist !== metadata.artist ||
-          String(lastSentMetadata.albumArt || "") !== String(metadata.albumArt || "");
+          String(lastSentMetadata.albumArt || "") !== String(metadata.albumArt || "") ||
+          String(lastSentMetadata.url || "") !== String(metadata.url || "") ||
+          String(lastSentMetadata.sourceSite || "") !== String(metadata.sourceSite || "") ||
+          String(lastSentMetadata.sourceLabel || "") !== String(metadata.sourceLabel || "") ||
+          String(lastSentMetadata.licenseType || "") !== String(metadata.licenseType || "") ||
+          String(lastSentMetadata.licenseUrl || "") !== String(metadata.licenseUrl || "");
         const timeChanged = timeInfoNeedsPost(lastSentMetadata?.timeInfo, metadata.timeInfo);
         const hasChanged = trackChanged || timeChanged;
 

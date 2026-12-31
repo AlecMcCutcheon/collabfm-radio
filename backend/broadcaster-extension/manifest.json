@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "CollabFM Broadcaster",
-  "version": "2.3.0",
+  "version": "2.3.1",
   "description": "Broadcast your tab audio to CollabFM with a modern UI.",
   "permissions": [
     "storage",
@@ -34,6 +34,9 @@
     {
       "matches": [
         "https://music.youtube.com/*",
+        "https://www.youtube.com/*",
+        "https://youtube.com/*",
+        "https://m.youtube.com/*",
         "https://soundcloud.com/*",
         "https://ncs.io/*",
         "https://*.ncs.io/*",
@@ -55,6 +58,7 @@
         "sites/jamendo/mediaControls.js",
         "sites/youtube-music/mediaControls.js",
         "sites/youtube-music/timeInfo.js",
+        "sites/youtube-music/metadata.js",
         "sites/soundcloud/mediaControls.js",
         "sites/ibroadcast/mediaControls.js",
         "sites/registry.js",

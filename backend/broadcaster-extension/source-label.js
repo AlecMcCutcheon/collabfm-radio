@@ -3,6 +3,9 @@ const SOURCE_LABELS = {
   "jamendo.com": "Jamendo",
   "ncs.io": "NoCopyrightSounds",
   "music.youtube.com": "YouTube Music",
+  "youtube.com": "YouTube",
+  "m.youtube.com": "YouTube",
+  "youtu.be": "YouTube",
   "soundcloud.com": "SoundCloud",
   "media.ibroadcast.com": "iBroadcast",
 };
